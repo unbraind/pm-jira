@@ -65,6 +65,8 @@ test("registered Jira workflows retain the active workspace and author", async t
   const address = server.address();
   assert.ok(address && typeof address === "object");
   const host = `https://127.0.0.1:${address.port}`;
+  const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
+  const legacySection = readme.split(/^### Legacy importer: /m)[1]?.split(/^## /m)[0];
   const credentials = { JIRA_EMAIL: "fixture@example.invalid", JIRA_API_TOKEN: "synthetic" };
   for (const [name, value] of Object.entries(credentials)) {
     const previous = process.env[name];
@@ -98,11 +100,14 @@ test("registered Jira workflows retain the active workspace and author", async t
   await t.test("the legacy importer commits and replays one batch using SDK invocation credentials", async () => {
     const email = "config@example.invalid";
     const token = "synthetic-config";
+    const statusMap = legacySection?.match(/`statusMap: "([^"]+)"`/)?.[1];
+    const map = legacySection?.match(/`map: "([^"]+)"`/)?.[1];
+    assert.ok(statusMap && map, "the README must show explicit SDK mapping strings");
     expectedAuth = `Basic ${Buffer.from(`${email}:${token}`).toString("base64")}`;
     try {
       for (const [i, atomic] of [true, "true", "1", "yes"].entries()) {
         issueKeys = [`BATCH-${i * 2 + 1}`, `BATCH-${i * 2 + 2}`];
-        const options = { project: "ONE", JIRA_BASE_URL: host, JIRA_EMAIL: email, JIRA_API_TOKEN: token, atomic };
+        const options = { project: "ONE", JIRA_BASE_URL: host, JIRA_EMAIL: email, JIRA_API_TOKEN: token, atomic, statusMap, map };
         const receipt = await client.run("jira-sync import", { options }) as { imported: number; atomic?: boolean; transactionId?: string };
         assert.equal(receipt.imported, 2);
         assert.equal(receipt.atomic, true);
@@ -115,6 +120,7 @@ test("registered Jira workflows retain the active workspace and author", async t
         const imported = items.filter(row => issueKeys.some(key => row.title.startsWith(`[${key}]`)));
         assert.equal(imported.length, 2);
         assert.ok(imported.every(row => row.id.startsWith("fixture-jira-tx-") && row.author === author));
+        assert.deepEqual(imported.map(row => [row.status, row.type]), [["blocked", "Task"], ["blocked", "Task"]]);
         const replay = await client.run("jira-sync import", { options }) as { imported: number; transactionId?: string };
         assert.equal(replay.imported, 0);
         assert.equal(replay.transactionId, receipt.transactionId);
@@ -203,8 +209,6 @@ test("registered Jira workflows retain the active workspace and author", async t
     await writeFile(ca, cert);
     const cli = resolve("node_modules/@unbrained/pm-cli/dist/cli.js");
     const env = { ...process.env, JIRA_BASE_URL: host, NODE_EXTRA_CA_CERTS: ca };
-    const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
-    const legacySection = readme.split(/^### Legacy importer: /m)[1]?.split(/^## /m)[0];
     const example = legacySection?.match(/^pm jira import --project PROJ --atomic$/m)?.[0];
     assert.ok(example, "the README must show an explicit atomic CLI command");
     const args = [cli, "--path", pmRoot, ...example.split(" ").slice(1).map(word => word === "PROJ" ? "ONE" : word)];

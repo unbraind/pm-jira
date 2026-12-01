@@ -312,7 +312,9 @@ environment. Embedded callers pass explicit `options` to
 - `project` (or `projectKey`) or `jql` selects the issues. `maxResults` caps
   the search. Filter options include `status`, `assignee`, `issueType`,
   `label`, and `updatedSince`.
-- `statusMap` and `map` (or `fieldMap`) configure item mapping.
+- `statusMap` and `map` (or `fieldMap`) take comma-separated `key=value`
+  strings, such as `statusMap: "In Progress=blocked,Done=closed"` and
+  `map: "issuetype=Task"`.
 - `atomic: true` selects a recoverable batch. The default writes items
   individually. `dryRun: true` returns the search request before fetching
   or writing.
