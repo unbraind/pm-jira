@@ -4,7 +4,7 @@
 
 ### Dependencies
 
-- Bump @types/node
+- Bump @types/node from 26.6.6 to 26.6.11 in the dependencies group ([#241](https://github.com/unbraind/pm-jira/pull/241))
 - Bump unbraind/pm-ops/.github/workflows/daily-release.yml from 2026.11.22 to 2026.11.24 ([#238](https://github.com/unbraind/pm-jira/pull/238))
 
 ## 2026.11.28 - 2026-11-28
