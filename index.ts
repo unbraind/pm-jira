@@ -1777,11 +1777,13 @@ export async function importJiraAtomic(
   const persistence = bindJiraPersistence(pmRoot);
   const issueKeys = filtered.map(({ issue }) => issue.key);
   const transactionId = opts.atomicTransactionId ?? deriveAtomicTransactionId(jql, issueKeys);
+  const client = persistence.hostClient;
+  let commit = opts.commitItemMutations ? undefined : client?.commitItemMutations?.bind(client);
   const author = opts.atomicAuthor ?? persistence.invocationAuthor ?? "pm-jira";
   try {
     if (filtered.length === 0) throw new TypeError("Atomic Jira import requires at least one create.");
     const identity = validateWorkspaceTransactionIdentity({ pmRoot: persistence.pmRoot, transactionId, author });
-    if (persistence.hostClient?.commitItemMutations && opts.atomicAuthor !== undefined) {
+    if (commit && opts.atomicAuthor !== undefined) {
       // The public client commits under its own actor and exposes no actor
       // getter. A second author can only be checked against a host declaration.
       if (persistence.invocationAuthor === undefined) {
@@ -1797,9 +1799,7 @@ export async function importJiraAtomic(
 
   // The host client runs batches inside the invocation's schema and author
   // context. Older hosts and direct coordinator overrides use the root API.
-  const client = persistence.hostClient;
-  let commit = client?.commitItemMutations?.bind(client);
-  if (!commit || opts.commitItemMutations) {
+  if (!commit) {
     const coordinator = opts.commitItemMutations ?? await resolveCommitItemMutations();
     commit = batch => persistence.commit({ ...batch, author }, coordinator);
   }
@@ -1938,7 +1938,7 @@ export interface ImportRunOptions {
   statusFilter?: string;
   /** Import all creates atomically via commitItemMutations (pm-cli >=2026.7.20). */
   atomic?: boolean;
-  /** Author attributed to the atomic transaction journal (defaults to `pm-jira`). */
+  /** Journal author for an explicit or standalone coordinator. A host batch uses its invocation actor. */
   atomicAuthor?: string;
   /** Stable original issue-set identity retained while excluding prior imports. */
   atomicTransactionId?: string;

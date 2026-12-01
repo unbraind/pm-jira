@@ -24,7 +24,8 @@ including when `global.author` is absent. To cross-check an explicit
 The SDK exposes no getter for a client's private author. An unverifiable or
 conflicting author refuses before a new journal opens. Standalone callers and
 older hosts with a root-based batch coordinator can supply `atomicAuthor`
-directly.
+directly. A caller that explicitly supplies `commitItemMutations` also supplies
+the coordinator responsible for that journal author.
 
 ```ts
 import { bindJiraPersistence, readPmItems, runImport } from "pm-jira";

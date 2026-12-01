@@ -608,7 +608,7 @@ export interface ImportRunOptions {
     statusFilter?: string;
     /** Import all creates atomically via commitItemMutations (pm-cli >=2026.7.20). */
     atomic?: boolean;
-    /** Author attributed to the atomic transaction journal (defaults to `pm-jira`). */
+    /** Journal author for an explicit or standalone coordinator. A host batch uses its invocation actor. */
     atomicAuthor?: string;
     /** Stable original issue-set identity retained while excluding prior imports. */
     atomicTransactionId?: string;

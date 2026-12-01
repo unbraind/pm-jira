@@ -135,6 +135,14 @@ test("bindings honor client identity and older hosts retain filesystem persisten
   const replay = await runImport(options, declared, { ...atomic, atomicAuthor: ` ${actor} ` });
   assert.ok("imported" in replay && replay.imported === 0);
 
+  // An explicitly selected coordinator owns its author, even in a host binding.
+  const explicit = await runImport(options, declared, {
+    atomic: true, atomicAuthor: "coordinator-actor", commitItemMutations,
+    issues: [{ ...issues[0]!, key: "CUSTOM-1" }],
+  });
+  assert.ok("transactionId" in explicit && explicit.transactionId);
+  assert.equal((await readWorkspaceTransaction(pmRoot, explicit.transactionId))!.author, "coordinator-actor");
+
   const interrupted = ["ONE-3", "ONE-4"].map(key => ({ ...issues[0]!, key }));
   await assert.rejects(runImport(options, invocation, { atomic: true, issues: interrupted,
     commitItemMutations: ({ transactionId, mutations, createCompensation }) =>

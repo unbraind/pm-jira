@@ -1376,12 +1376,14 @@ export async function importJiraAtomic(pmRoot, jql, filtered, opts) {
     const persistence = bindJiraPersistence(pmRoot);
     const issueKeys = filtered.map(({ issue }) => issue.key);
     const transactionId = opts.atomicTransactionId ?? deriveAtomicTransactionId(jql, issueKeys);
+    const client = persistence.hostClient;
+    let commit = opts.commitItemMutations ? undefined : client?.commitItemMutations?.bind(client);
     const author = opts.atomicAuthor ?? persistence.invocationAuthor ?? "pm-jira";
     try {
         if (filtered.length === 0)
             throw new TypeError("Atomic Jira import requires at least one create.");
         const identity = validateWorkspaceTransactionIdentity({ pmRoot: persistence.pmRoot, transactionId, author });
-        if (persistence.hostClient?.commitItemMutations && opts.atomicAuthor !== undefined) {
+        if (commit && opts.atomicAuthor !== undefined) {
             // The public client commits under its own actor and exposes no actor
             // getter. A second author can only be checked against a host declaration.
             if (persistence.invocationAuthor === undefined) {
@@ -1397,9 +1399,7 @@ export async function importJiraAtomic(pmRoot, jql, filtered, opts) {
     }
     // The host client runs batches inside the invocation's schema and author
     // context. Older hosts and direct coordinator overrides use the root API.
-    const client = persistence.hostClient;
-    let commit = client?.commitItemMutations?.bind(client);
-    if (!commit || opts.commitItemMutations) {
+    if (!commit) {
         const coordinator = opts.commitItemMutations ?? await resolveCommitItemMutations();
         commit = batch => persistence.commit({ ...batch, author }, coordinator);
     }
