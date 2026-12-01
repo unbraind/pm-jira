@@ -653,7 +653,7 @@ const JIRA_PREVIEW_BASE = "https://<JIRA_BASE_URL>";
 /** Validate before a configured URL can reach a request, receipt, diagnostic, or item. */
 function checkedJiraUrl(value) {
     const parsed = URL.parse(value);
-    if (parsed?.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash) {
+    if (parsed?.protocol !== "https:" || parsed.username || parsed.password || value.includes("?") || value.includes("#")) {
         throw createPmCliExpectedError(JIRA_URL_ERROR, { exitCode: EXIT_CODE.USAGE, context: { code: "invalid_jira_url" } });
     }
     return parsed.origin + parsed.pathname.replace(/\/$/, "");
@@ -664,8 +664,9 @@ function jiraPlanBase(value) {
 }
 /** Resolve the HTTPS endpoint and separate Jira credentials, using a redacted usage refusal for invalid input. */
 export function resolveCreds(options, envLike = process.env) {
-    const baseUrl = readStringOption(options, "host") ??
+    const configuredBase = readStringOption(options, "host") ??
         (envLike["JIRA_BASE_URL"]?.trim() || undefined);
+    const baseUrl = configuredBase === undefined ? undefined : checkedJiraUrl(configuredBase);
     const token = envLike["JIRA_API_TOKEN"]?.trim() || undefined;
     const email = envLike["JIRA_EMAIL"]?.trim() || undefined;
     const missing = [];
@@ -681,7 +682,7 @@ export function resolveCreds(options, envLike = process.env) {
             `Create a token at https://id.atlassian.com/manage-profile/security/api-tokens`, EXIT_CODE.USAGE);
     }
     const authHeader = `Basic ${Buffer.from(`${email}:${token}`).toString("base64")}`;
-    return { baseUrl: checkedJiraUrl(baseUrl), email: email, token: token, authHeader };
+    return { baseUrl: baseUrl, email: email, token: token, authHeader };
 }
 /** Overlay legacy importer credentials without modifying the process environment. */
 function legacyImporterEnv(options) {

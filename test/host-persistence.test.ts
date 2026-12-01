@@ -151,6 +151,8 @@ test("registered Jira workflows retain the active workspace and author", async t
       `https://user:${sentinel}%40example@example.invalid`,
       `https://example.invalid/?access_token=${sentinel}`,
       `https://example.invalid/#${sentinel}`,
+      "https://example.invalid/?",
+      "https://example.invalid/#",
       `https://[${sentinel}`,
       `http://${sentinel}.example.invalid`,
     ];
@@ -310,6 +312,11 @@ test("legacy preflight accepts complete config credentials and refuses incomplet
   assert.throws(() => preflight.run({ ...ctx, options: { ...ctx.options, JIRA_API_TOKEN: undefined } }), /preflight exit 2/);
   const missing = await discoverJiraTransitionPlan({ issue: "ONE-1", target: "closed" }, { host: "https://example.invalid" });
   assert.equal(missing.kind === "refused" && missing.code, "discovery_failed");
+  const invalid = await discoverJiraTransitionPlan({ issue: "ONE-1", target: "closed" }, {
+    host: "https://fixture:synthetic-url-secret@example.invalid",
+  });
+  assert.equal(invalid.kind === "refused" && invalid.code, "invalid_input");
+  assert.ok(!JSON.stringify(invalid).includes("synthetic-url-secret"));
 });
 
 test("direct bindings preserve the requested actor and older filesystem persistence", async t => {

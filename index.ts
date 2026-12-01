@@ -878,7 +878,7 @@ const JIRA_PREVIEW_BASE = "https://<JIRA_BASE_URL>";
 /** Validate before a configured URL can reach a request, receipt, diagnostic, or item. */
 function checkedJiraUrl(value: string): string {
   const parsed = URL.parse(value);
-  if (parsed?.protocol !== "https:" || parsed.username || parsed.password || parsed.search || parsed.hash) {
+  if (parsed?.protocol !== "https:" || parsed.username || parsed.password || value.includes("?") || value.includes("#")) {
     throw createPmCliExpectedError(JIRA_URL_ERROR, { exitCode: EXIT_CODE.USAGE, context: { code: "invalid_jira_url" } });
   }
   return parsed.origin + parsed.pathname.replace(/\/$/, "");
@@ -894,9 +894,10 @@ export function resolveCreds(
   options: Record<string, unknown>,
   envLike: NodeJS.ProcessEnv = process.env
 ): JiraCreds {
-  const baseUrl =
+  const configuredBase =
     readStringOption(options, "host") ??
     (envLike["JIRA_BASE_URL"]?.trim() || undefined);
+  const baseUrl = configuredBase === undefined ? undefined : checkedJiraUrl(configuredBase);
   const token = envLike["JIRA_API_TOKEN"]?.trim() || undefined;
   const email = envLike["JIRA_EMAIL"]?.trim() || undefined;
 
@@ -915,7 +916,7 @@ export function resolveCreds(
   }
 
   const authHeader = `Basic ${Buffer.from(`${email}:${token}`).toString("base64")}`;
-  return { baseUrl: checkedJiraUrl(baseUrl!), email: email!, token: token!, authHeader };
+  return { baseUrl: baseUrl!, email: email!, token: token!, authHeader };
 }
 
 /** Overlay legacy importer credentials without modifying the process environment. */

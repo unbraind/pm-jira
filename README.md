@@ -306,12 +306,19 @@ pm jira import --project PROJ --atomic --dry-run --json
 ```
 
 The CLI uses `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN` from the
-environment. Embedded callers can pass explicit `options` to
-`PmClient.run("jira-sync import", { options })`, including `project`, `atomic`,
-`dryRun` and the three Jira environment-style keys. Without `atomic: true`,
-the legacy importer creates items individually. The preview returns the
-search request without fetching or writing. Use an HTTPS base URL without
-embedded credentials, query parameters, or a fragment.
+environment. Embedded callers pass explicit `options` to
+`PmClient.run("jira-sync import", { options })`:
+
+- `project` (or `projectKey`) or `jql` selects the issues. `maxResults` caps
+  the search. Filter options include `status`, `assignee`, `issueType`,
+  `label`, and `updatedSince`.
+- `statusMap` and `map` (or `fieldMap`) configure item mapping.
+- `atomic: true` selects a recoverable batch. The default writes items
+  individually. `dryRun: true` returns the search request before fetching
+  or writing.
+- `host` or `JIRA_BASE_URL` supplies the HTTPS base. Supply credentials
+  separately with `JIRA_EMAIL` and `JIRA_API_TOKEN`. Use a base URL free
+  of embedded credentials and query or fragment delimiters.
 
 ## Status Mapping
 
