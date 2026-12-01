@@ -13,7 +13,7 @@ export type JiraPersistenceTarget = string | JiraPersistence | JiraInvocation;
 export declare class JiraPersistence {
     /** Absolute tracker identity, shared by every SDK persistence operation. */
     readonly pmRoot: string;
-    /** Explicit author for standalone filesystem operations. */
+    /** Declared author for transaction validation and standalone filesystem writes. */
     readonly invocationAuthor?: string;
     /** Observable scope of this implementation; no native database support is claimed. */
     readonly capabilities: Readonly<{

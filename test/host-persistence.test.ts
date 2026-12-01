@@ -148,6 +148,9 @@ test("registered Jira workflows retain the active workspace and author", async t
           if (step.transition === "step_applied") throw new WorkspaceTransactionInterruptedError("old journal");
         } }),
       }), /Retry the same input to resume/);
+      const partial = (await client.listAllComplete()).items.filter(row => issueKeys.some(key => row.title.startsWith(`[${key}]`)));
+      assert.equal(partial.length, 1);
+      assert.equal(partial[0]!.author, journalAuthor);
       const resumed = await client.run("jira import", { options }) as { imported: number; transactionId: string };
       assert.equal(resumed.imported, 1);
       const journal = await readWorkspaceTransaction(pmRoot, resumed.transactionId);
@@ -155,8 +158,10 @@ test("registered Jira workflows retain the active workspace and author", async t
       assert.equal(journal.status, "committed");
       const restored = (await client.listAllComplete()).items.filter(row => issueKeys.some(key => row.title.startsWith(`[${key}]`)));
       assert.equal(restored.length, 2);
-      assert.ok(restored.some(row => row.author === journalAuthor));
-      if (journalAuthor === author) assert.ok(restored.every(row => row.author === author));
+      const retained = restored.find(row => row.id === partial[0]!.id);
+      const added = restored.find(row => row.id !== partial[0]!.id);
+      assert.equal(retained?.author, journalAuthor);
+      assert.equal(added?.author, author);
     }
   });
 

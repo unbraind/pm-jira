@@ -9,7 +9,7 @@ import { importPmSdk } from "./sdk-importer.js";
 export class JiraPersistence {
     /** Absolute tracker identity, shared by every SDK persistence operation. */
     pmRoot;
-    /** Explicit author for standalone filesystem operations. */
+    /** Declared author for transaction validation and standalone filesystem writes. */
     invocationAuthor;
     /** Observable scope of this implementation; no native database support is claimed. */
     capabilities = Object.freeze({
