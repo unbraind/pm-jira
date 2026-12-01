@@ -113,18 +113,26 @@ test("bindings honor client identity and older hosts retain filesystem persisten
   assert.ok("transactionId" in legacy && legacy.transactionId);
   assert.equal((await readWorkspaceTransaction(pmRoot, legacy.transactionId))!.author, "legacy-author");
 
+  const override = await runImport(options, target, {
+    atomic: true, atomicAuthor: "standalone-author", issues: [{ ...issues[0]!, key: "OLD-1" }],
+  });
+  assert.ok("transactionId" in override && override.transactionId);
+  assert.equal((await readWorkspaceTransaction(pmRoot, override.transactionId))!.author, "standalone-author");
+  const existingCount = (await readPmItems(target)).length;
+
   const actor = "bound-client";
   const hostClient = new PmClient({ pmRoot, author: actor, noExtensions: true });
   const sdk = createExtensionCommandSdk(pmRoot, hostClient);
   const invocation = { pm_root: pmRoot, global, sdk };
   issues[0]!.key = "ONE-2";
-  await assert.rejects(runImport(options, invocation, { ...atomic, atomicAuthor: "other-author" }), /invoking SDK client/);
-  assert.equal((await readPmItems(target)).length, 2);
+  await assert.rejects(runImport(options, invocation, { ...atomic, atomicAuthor: actor }), /Cannot verify atomicAuthor.*omit.*atomicAuthor/i);
+  const declared = { ...invocation, global: { ...global, author: actor } };
+  await assert.rejects(runImport(options, declared, { ...atomic, atomicAuthor: "other-author" }), /conflicts with the invoking host/);
+  assert.equal((await readPmItems(target)).length, existingCount);
   const receipt = await runImport(options, invocation, atomic);
   assert.ok("transactionId" in receipt && receipt.transactionId);
   assert.equal((await readWorkspaceTransaction(pmRoot, receipt.transactionId))!.author, actor);
-  const replay = await runImport(options, { ...invocation, global: { ...global, author: actor } },
-    { ...atomic, atomicAuthor: ` ${actor} ` });
+  const replay = await runImport(options, declared, { ...atomic, atomicAuthor: ` ${actor} ` });
   assert.ok("imported" in replay && replay.imported === 0);
 
   const interrupted = ["ONE-3", "ONE-4"].map(key => ({ ...issues[0]!, key }));

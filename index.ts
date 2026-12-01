@@ -1781,9 +1781,15 @@ export async function importJiraAtomic(
   try {
     if (filtered.length === 0) throw new TypeError("Atomic Jira import requires at least one create.");
     const identity = validateWorkspaceTransactionIdentity({ pmRoot: persistence.pmRoot, transactionId, author });
-    if (persistence.hostClient?.commitItemMutations && opts.atomicAuthor !== undefined
-        && identity.author !== persistence.invocationAuthor?.trim()) {
-      throw new TypeError("Set the atomic author on the invoking SDK client.");
+    if (persistence.hostClient?.commitItemMutations && opts.atomicAuthor !== undefined) {
+      // The public client commits under its own actor and exposes no actor
+      // getter. A second author can only be checked against a host declaration.
+      if (persistence.invocationAuthor === undefined) {
+        throw new TypeError("Cannot verify atomicAuthor because the host omitted global.author. Omit atomicAuthor to use the SDK client's actor.");
+      }
+      if (identity.author !== persistence.invocationAuthor.trim()) {
+        throw new TypeError("atomicAuthor conflicts with the invoking host's global.author.");
+      }
     }
   } catch (error) {
     throw createCommandError(`Atomic Jira import validation failed: ${String(error)}`, EXIT_CODE.USAGE);

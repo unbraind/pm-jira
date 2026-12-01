@@ -3,8 +3,9 @@
 Jira consumes the PM SDK for authoritative item storage. This slice of #164
 supports filesystem trackers, including trackers outside Git.
 
-The Jira extension uses the client supplied by the host for certified item
-reads, ordinary creates and, when available, recoverable item batches.
+When the host supplies an SDK client, Jira uses it for certified item reads
+and ordinary creates. A host client with `commitItemMutations` also coordinates
+recoverable item batches.
 This applies to `jira sync`, `jira import`, `jira-sync import` and `jira export`.
 It preserves the active invocation's workspace, schema and author. For example,
 `PmClient.run("jira export", ...)` works when the caller's working directory
@@ -15,9 +16,15 @@ Direct SDK calls accept a filesystem path or a reusable binding. A relative path
 is resolved before the first asynchronous operation. The host supplies matching
 `pm_root` and `sdk.client` coordinates. On the pinned SDK the atomic import
 still reads the core `id_prefix` setting and validates transaction identity
-using that filesystem root. The host settings-section API reserves core keys. When supplying a host binding,
-set the batch author on the invocation. A conflicting explicit atomic author
-refuses before the coordinator opens a journal.
+using that filesystem root. The host settings-section API reserves core keys.
+
+For a batch-capable host client, omit `atomicAuthor` to use the client's actor,
+including when `global.author` is absent. To cross-check an explicit
+`atomicAuthor`, the invocation must also declare the same `global.author`.
+The SDK exposes no getter for a client's private author. An unverifiable or
+conflicting author refuses before a new journal opens. Standalone callers and
+older hosts with a root-based batch coordinator can supply `atomicAuthor`
+directly.
 
 ```ts
 import { bindJiraPersistence, readPmItems, runImport } from "pm-jira";

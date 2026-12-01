@@ -3,8 +3,8 @@
 Issue: [#128](https://github.com/unbraind/pm-jira/issues/128).
 Work item: [pm-jira-sdwp](../.agents/pm/issues/pm-jira-sdwp.toon).
 
-Inside an extension invocation, `readPmItems` calls the host client's
-`listAllComplete({ includeBody: true })`. Standalone path callers use the same
+When the extension host supplies a client, `readPmItems` calls its
+`listAllComplete({ includeBody: true })`. Without a host client it uses the same
 public SDK read with `{ pmRoot, cwd: pmRoot, noExtensions: true }`.
 The SDK requests all statuses, full metadata, strict source scanning, no
 pagination, and unbounded output amount/cost. `certifyCompleteListResult`

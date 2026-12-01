@@ -177,8 +177,8 @@ silent expectation that attachment or comment data came across.
 ### Exporter: `pm jira export`
 
 Local selection uses the public in-process SDK `listAllComplete` with bodies,
-all lifecycle states, strict source reads and unbounded output. Registered
-commands reuse the invocation client. Standalone path reads disable extensions.
+all lifecycle states, strict source reads and unbounded output. Commands
+reuse the invocation client when available. Standalone path reads disable extensions.
 There is no 10,000-item ceiling or CLI JSON buffer. Both export previews and
 pushes certify the whole corpus before constructing payloads. Import and sync
 also certify it before local writes and skip issues whose browse URL already
@@ -652,7 +652,8 @@ items and Jira remain untouched. The SDK exports `captureAdfEvidence`,
 and [the runnable example](docs/examples/adf-capture.json). Snapshot approval
 requires a fresh caller-supplied source read; it does not attest live Jira freshness.
 
-Jira sync, import and export use the SDK client supplied by the extension host.
-An embedded caller can set the workspace cwd and tracker root independently.
-SDK callers can also pass a filesystem path or reuse a binding from
-`bindJiraPersistence`. See [persistence and recovery](docs/backend-persistence.md).
+When the extension host supplies an SDK client, Jira sync, import and export
+use it for reads and creates. Atomic imports use the client's batch method
+when available. Direct path calls and older hosts use the standalone SDK for
+operations without a host binding. Embedded callers can set the workspace cwd
+and tracker root independently. See [persistence and recovery](docs/backend-persistence.md).
