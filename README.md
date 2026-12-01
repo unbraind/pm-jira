@@ -24,7 +24,7 @@ Jira Data Center's separate search contract is not implemented.
 - Export pm items back out as Jira create payloads via `pm jira export` (preview, or `--push` to create issues)
 - **Convenience JQL filters** — `--project`, `--status`, `--assignee`, `--issue-type`, `--label`, `--updated-since` compose into a single JQL query (or pass full `--jql` to override)
 - **Rich field mapping** — Jira status (by name, with a `statusCategory` fallback for custom workflows), priority, issue type → pm type, labels/fix-versions/components/sprints → tags, assignee → tag; configurable with `--status-map` and a general `--map jiraField=pmField`
-- **`--dry-run` everywhere** — both import and export print the exact request / mutations they *would* make and perform **no network call** (the offline-testable, creds-free path)
+- **Offline previews** — `jira sync` and `jira import` print the exact request with `--dry-run`. `jira export --dry-run` prints its planned mutations.
 - **`pm jira validate`** — report Jira credential/base-URL readiness without leaking any secret (hostname-only preview); `--json` aware
 - **Fail-fast preflight credential gate** — a network-mutating `pm jira sync` / `pm jira import` (and `pm jira export --push`) aborts immediately with a clear, actionable message **before any pm-store read or Jira call** if `JIRA_BASE_URL` / `JIRA_EMAIL` / `JIRA_API_TOKEN` are missing. `--dry-run` and `pm jira validate` are exempt (offline). See [Preflight gate](#preflight-gate).
 - Optional, opt-in **export-on-write hook** (`PM_JIRA_PUSH_ON_WRITE`) — best-effort, never breaks your pm command, no-op without credentials
@@ -324,6 +324,12 @@ Credentials are read from environment variables or from the importer config:
   }
 }
 ```
+
+The config-driven importer creates items individually by default. Set
+`"atomic": true` in its configuration to use the same recoverable batch as
+`pm jira import --atomic` and `pm jira sync --atomic`. An SDK call to
+`jira-sync import` with `dryRun: true` returns the search request without
+fetching or writing.
 
 ## Status Mapping
 
@@ -652,8 +658,9 @@ items and Jira remain untouched. The SDK exports `captureAdfEvidence`,
 and [the runnable example](docs/examples/adf-capture.json). Snapshot approval
 requires a fresh caller-supplied source read; it does not attest live Jira freshness.
 
-When the extension host supplies an SDK client, Jira sync, import and export
-use it for reads and creates. Atomic imports use the client's batch method
-when available. Direct path calls and older hosts use the standalone SDK for
-operations without a host binding. Embedded callers can set the workspace cwd
-and tracker root independently. See [persistence and recovery](docs/backend-persistence.md).
+Registered Jira handlers reuse the SDK client's certified reads and creates
+when the host supplies a client pinned to an absolute tracker root. Atomic
+imports also use its batch method when available. Direct SDK calls
+and older hosts use standalone SDK operations addressed to the pinned tracker.
+Embedded callers can set the workspace cwd and tracker root independently.
+See [persistence and recovery](docs/backend-persistence.md).

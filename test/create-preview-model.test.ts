@@ -92,7 +92,12 @@ test("seed 0x4a495241: seeded operation sequences compare SDK readback with a se
       components: [{ name: "core" }], fixVersions: [{ name: "v1" }], customfield_10020: [{ name: "s1" }],
       assignee: { displayName: "Fixture", emailAddress: "fixture@example.invalid" },
     } };
-    const imported = await importing(path, [issue], atomic) as { imported: number }; assert.equal(imported.imported, 1);
+    const imported = await importing(path, [issue], atomic) as { imported: number; atomic?: boolean; transactionId?: string };
+    assert.equal(imported.imported, 1);
+    if (atomic) {
+      assert.equal(imported.atomic, true);
+      assert.match(imported.transactionId ?? "", /^jira-import-/);
+    }
     const actual = (await state(roots[0]!)).find(item => item.description?.includes(`Jira DEMO-${number}:`)); assert.ok(actual);
     // Registered importers inherit the host client actor. Direct atomic calls
     // retain the package journal author, including on the reference tracker.
@@ -153,7 +158,7 @@ test("seed 0x4a495241: seeded operation sequences compare SDK readback with a se
     } catch (error) {
       // Existing atomic imports key a journal by issue keys. Different older
       // content must refuse rather than replay that frozen plan or mutate data.
-      assert.ok(atomic && path !== "jira-sync");
+      assert.ok(atomic);
       assert.match(String(error), /journal does not match the supplied plan/); refusedReplays++;
     }
     const items = await readPmItems(roots[0]!);

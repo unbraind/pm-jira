@@ -3,18 +3,23 @@
 Jira consumes the PM SDK for authoritative item storage. This slice of #164
 supports filesystem trackers, including trackers outside Git.
 
-When the host supplies an SDK client, Jira uses it for certified item reads
-and ordinary creates. A host client with `commitItemMutations` also coordinates
-recoverable item batches.
-This applies to `jira sync`, `jira import`, `jira-sync import` and `jira export`.
-It preserves the active invocation's workspace, schema and author. For example,
+The registered handlers for `jira sync`, `jira import`, `jira-sync import` and
+`jira export` reuse the dispatcher's client for certified reads and ordinary
+creates. The dispatcher supplies an absolute tracker path and a client bound to
+that path with the active schema and author. `jira sync --atomic`,
+`jira import --atomic`, and the config-driven `jira-sync import` with
+`atomic: true` use the same batch pipeline. It calls `commitItemMutations`
+on the host client when supported. All three import routes also use the same
+offline request builder for previews. For example,
 `PmClient.run("jira export", ...)` works when the caller's working directory
 differs from its tracker root. Previously the exporter opened a nested client
 with the tracker as its cwd, which the SDK refused.
 
-Direct SDK calls accept a filesystem path or a reusable binding. A relative path
-is resolved before the first asynchronous operation. The host supplies matching
-`pm_root` and `sdk.client` coordinates. On the pinned SDK the atomic import
+Direct SDK calls accept a filesystem path, explicit `pm_root` and
+`global.author` coordinates, or a reusable binding. The path is resolved
+before the first asynchronous operation. The binding uses those coordinates
+for every standalone SDK operation. A caller-supplied SDK client cannot
+override them. On the pinned SDK the atomic import
 still reads the core `id_prefix` setting and validates transaction identity
 using that filesystem root. The host settings-section API reserves core keys.
 
@@ -36,18 +41,17 @@ const result = await runImport({ project: "DEMO" }, target, { atomic: true });
 ```
 
 The example performs a live Jira read and requires the existing credential gates.
-Dry runs return before binding or reading the tracker. No shell-out, temporary
-tracker database emulation, Git requirement, or provider request is added.
+Import previews return before reading the tracker or contacting Jira.
 
 ## Persistence inventory
 
 | Dependency / callers | Bound operation | Contract owner / limits |
 | --- | --- | --- |
 | Export planning and import deduplication (`readPmItems`, `existingJiraUrls`) | `readComplete` → host client’s `listAllComplete` with bodies, or the standalone SDK read with `noExtensions` | SDK certifies whole-corpus reads; package validates Jira-consumed field types. Terminal items remain included. A certificate is not snapshot isolation across a later write. |
-| Ordinary imports (`runImport`, legacy `jira-sync`) | `create` → `PmClient.create` | SDK validates fields and appends history. The invocation author and active host schema apply to creates. Direct path calls retain their standalone extension loading and per-item partial success. |
+| Ordinary imports (`runImport`, legacy `jira-sync`) | `create` → `PmClient.create` | SDK validates fields and appends history. Registered handlers reuse the active invocation's author and schema. Standalone calls load extensions for the bound tracker. Ordinary imports can succeed per item. |
 | Prefix for atomic IDs and recovery matching | `readSettings` → SDK `readSettings` | Same pinned tracker as reads/writes. The existing direct atomic helper's default-prefix fallback remains; the normal importer reads settings before committing. |
 | Identity normalization | SDK `normalizeItemId`; Jira keys/URLs and transaction IDs remain package-specific | Pure normalization has no separate backend IO. Key-only replay identity limitations remain tracked separately. |
-| Atomic creates and recovery | host `client.commitItemMutations` or the standalone SDK coordinator | The current host client owns the batch author, writer lock, journal and compensation. Older hosts without the client batch method use the filesystem coordinator and the explicit invocation author when supplied. Direct path calls retain their coordinator and journal author defaults. |
+| Atomic creates and recovery (`jira sync`, `jira import`, configured `jira-sync import`, direct `runImport`) | host `client.commitItemMutations` or the standalone SDK coordinator | The host client owns the batch author, writer lock, journal and compensation. Older hosts without the client batch method use the filesystem coordinator and the explicit invocation author when supplied. Direct path calls retain their coordinator and journal author defaults. |
 | History, journal and lock storage | Transitive SDK persistence | No direct package filesystem writes to tracker data. History verification in tests uses the public SDK. |
 | Create-contract, ADF and JQL evidence input | Bounded regular-file readers in the command modules | Explicit user input/artifact transport, not a tracker persistence backend. |
 | Export/update/transition calls and push-on-write hook | Jira HTTPS; hook uses host-supplied item | Provider IO remains separate. Jira search is eventually consistent, and does not certify a database snapshot. |
@@ -57,8 +61,9 @@ The binding declares only `backend: filesystem`,
 These are scope descriptions, not generic adapter capabilities. Ordinary imports
 have no cross-process uniqueness guarantee for overlapping Jira identities;
 complete reads and later writes do not form one compare-and-set transaction.
-The process test proves two independent atomic batches preserve writes and valid
-history on one non-Git tracker, even after each worker changes cwd.
+The process test holds a real writer lease until both writers report contention.
+It then retries those same issue keys and checks both writes and their histories
+on the original non-Git tracker, even after each worker changes cwd.
 
 ## Recovery reporting
 

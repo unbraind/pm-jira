@@ -1,11 +1,12 @@
 /** Filesystem persistence binding for the currently supported public PM SDK. */
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import type { CommitItemMutationsOptions, CommitItemMutationsResult, PmClient } from "@unbrained/pm-cli/sdk";
 import type { ImportExportContext } from "@unbrained/pm-cli/sdk/authoring";
 import { importPmSdk, type PmSdkModule } from "./sdk-importer.ts";
 
 /** Extension coordinates and the SDK client created by the invoking host. */
 type JiraInvocation = Pick<ImportExportContext, "pm_root" | "sdk" | "global">;
+const invocationClients = new WeakMap<JiraPersistence, PmClient>();
 
 /** Direct SDK callers can supply a tracker root or reuse an existing binding. */
 export type JiraPersistenceTarget = string | JiraPersistence | JiraInvocation;
@@ -20,7 +21,9 @@ export class JiraPersistence {
   readonly pmRoot: string;
 
   /** Invocation client carries the active extension schema and mutation author. */
-  readonly hostClient?: PmClient;
+  get hostClient(): PmClient | undefined {
+    return invocationClients.get(this);
+  }
   /** Explicit host author for filesystem coordinators on older SDKs. */
   readonly invocationAuthor?: string;
 
@@ -37,7 +40,6 @@ export class JiraPersistence {
       this.pmRoot = resolve(target);
     } else {
       this.pmRoot = resolve(target.pm_root);
-      this.hostClient = target.sdk?.client;
       this.invocationAuthor = target.global.author;
     }
     Object.freeze(this);
@@ -75,4 +77,14 @@ export class JiraPersistence {
 /** Reuse a binding or synchronously pin a path at the public operation boundary. */
 export function bindJiraPersistence(target: JiraPersistenceTarget): JiraPersistence {
   return target instanceof JiraPersistence ? target : new JiraPersistence(target);
+}
+
+/** Reuse the client of the SDK dispatch that entered a registered Jira handler. */
+export function bindJiraHostInvocation(target: JiraInvocation): JiraPersistence {
+  const binding = new JiraPersistence(target);
+  // Only registered dispatch supplies a client guaranteed to match the
+  // absolute pm_root. A public caller can pair the root with a different client.
+  const client = target.sdk?.client;
+  if (client && isAbsolute(target.pm_root)) invocationClients.set(binding, client);
+  return binding;
 }

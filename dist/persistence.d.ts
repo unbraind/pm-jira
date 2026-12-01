@@ -14,7 +14,7 @@ export declare class JiraPersistence {
     /** Absolute tracker identity, shared by every SDK persistence operation. */
     readonly pmRoot: string;
     /** Invocation client carries the active extension schema and mutation author. */
-    readonly hostClient?: PmClient;
+    get hostClient(): PmClient | undefined;
     /** Explicit host author for filesystem coordinators on older SDKs. */
     readonly invocationAuthor?: string;
     /** Observable scope of this implementation; no native database support is claimed. */
@@ -36,5 +36,7 @@ export declare class JiraPersistence {
 }
 /** Reuse a binding or synchronously pin a path at the public operation boundary. */
 export declare function bindJiraPersistence(target: JiraPersistenceTarget): JiraPersistence;
+/** Reuse the client of the SDK dispatch that entered a registered Jira handler. */
+export declare function bindJiraHostInvocation(target: JiraInvocation): JiraPersistence;
 export {};
 //# sourceMappingURL=persistence.d.ts.map

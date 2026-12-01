@@ -5,12 +5,13 @@ import { once } from "node:events";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import https from "node:https";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import test from "node:test";
 import { generate } from "selfsigned";
 import { PmClient, commitItemMutations, createExtensionCommandSdk, decodePmTableRows, type PmEncodedTableRows, type PmTableCellEncoding, WorkspaceTransactionInterruptedError, getHistoryPath, readHistoryEntries, readWorkspaceTransaction } from "@unbrained/pm-cli/sdk";
 import { decodeToon } from "@unbrained/pm-cli/sdk/testing";
-import { bindJiraPersistence, readPmItems, runImport } from "../index.ts";
+import { readPmItems, runImport } from "../index.ts";
+import { bindJiraHostInvocation } from "../persistence.ts";
 
 process.env.PM_TELEMETRY_DISABLED = "1";
 process.env.PM_SENTRY_DISABLED = "1";
@@ -36,15 +37,22 @@ test("registered Jira workflows retain the active workspace and author", async t
   const previousCa = https.globalAgent.options.ca;
   https.globalAgent.options.ca = cert;
   t.after(() => { https.globalAgent.options.ca = previousCa; });
-  let issueKey = "";
+  let issueKeys: string[] = [];
+  let expectedAuth: string | undefined;
+  let requests = 0;
   const server = https.createServer({ cert, key }, (req, res) => {
-    assert.equal(req.method, "GET");
-    assert.equal(new URL(req.url!, "https://localhost").pathname, "/rest/api/3/search/jql");
+    requests++;
+    const matches = req.method === "GET" && new URL(req.url!, "https://localhost").pathname === "/rest/api/3/search/jql";
+    if (!matches || (expectedAuth && req.headers.authorization !== expectedAuth)) {
+      res.writeHead(401);
+      res.end();
+      return;
+    }
     res.setHeader("Connection", "close");
-    res.end(JSON.stringify({ isLast: true, issues: [{ key: issueKey, fields: {
+    res.end(JSON.stringify({ isLast: true, issues: issueKeys.map(key => ({ key, fields: {
       summary: "Nested dispatch", status: { name: "In Progress", statusCategory: { key: "indeterminate" } },
       description: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Body" }] }] },
-    } }] }));
+    } })) }));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -59,10 +67,11 @@ test("registered Jira workflows retain the active workspace and author", async t
     t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
   }
 
-  for (const [i, command] of ["jira sync", "jira import", "jira-sync import", "jira import"].entries()) {
-    const atomic = i === 3;
+  for (const [i, command] of ["jira sync", "jira import", "jira-sync import", "jira import", "jira sync"].entries()) {
+    const atomic = i >= 3;
     await t.test(`${command} (${atomic ? "atomic" : "ordinary"})`, async () => {
-      issueKey = `ONE-${i + 1}`;
+      const issueKey = `ONE-${i + 1}`;
+      issueKeys = [issueKey];
       const options = { project: "ONE", host, atomic };
       const receipt = await client.run(command, { options }) as { imported: number; transactionId?: string };
       assert.equal(receipt.imported, 1);
@@ -80,6 +89,50 @@ test("registered Jira workflows retain the active workspace and author", async t
       assert.equal(repeat.imported, 0);
     });
   }
+
+  await t.test("the legacy importer commits and replays one batch using config credentials", async () => {
+    const email = "config@example.invalid";
+    const token = "synthetic-config";
+    expectedAuth = `Basic ${Buffer.from(`${email}:${token}`).toString("base64")}`;
+    try {
+      for (const [i, atomic] of [true, "true", "1", "yes"].entries()) {
+        issueKeys = [`BATCH-${i * 2 + 1}`, `BATCH-${i * 2 + 2}`];
+        const options = { project: "ONE", JIRA_BASE_URL: host, JIRA_EMAIL: email, JIRA_API_TOKEN: token, atomic };
+        const receipt = await client.run("jira-sync import", { options }) as { imported: number; atomic?: boolean; transactionId?: string };
+        assert.equal(receipt.imported, 2);
+        assert.equal(receipt.atomic, true);
+        assert.ok(receipt.transactionId);
+        const journal = await readWorkspaceTransaction(pmRoot, receipt.transactionId);
+        assert.equal(journal?.status, "committed");
+        assert.equal(journal.author, author);
+        assert.equal(journal.completedStepIds.length, issueKeys.length);
+        const items = (await client.listAllComplete()).items;
+        const imported = items.filter(row => issueKeys.some(key => row.title.startsWith(`[${key}]`)));
+        assert.equal(imported.length, 2);
+        assert.ok(imported.every(row => row.id.startsWith("fixture-jira-tx-") && row.author === author));
+        const replay = await client.run("jira-sync import", { options }) as { imported: number; transactionId?: string };
+        assert.equal(replay.imported, 0);
+        assert.equal(replay.transactionId, receipt.transactionId);
+      }
+    } finally {
+      expectedAuth = undefined;
+    }
+  });
+
+  await t.test("the legacy importer previews its configured host without fetching or writing", async () => {
+    const before = await client.listAllComplete({ includeBody: true });
+    const sent = requests;
+    issueKeys = ["PREVIEW-1"];
+    for (const flag of ["dry-run", "dryRun"]) {
+      const result = await client.run("jira-sync import", {
+        options: { project: "ONE", JIRA_BASE_URL: host, [flag]: true },
+      }) as { dryRun: boolean; request: { url: string } };
+      assert.equal(result.dryRun, true);
+      assert.equal(new URL(result.request.url).origin, host);
+    }
+    assert.equal(requests, sent);
+    assert.deepEqual((await client.listAllComplete({ includeBody: true })).items, before.items);
+  });
 
   await t.test("export agrees through nested SDK dispatch and CLI JSON and TOON", async () => {
     const options = { project: "ONE", "dry-run": true };
@@ -101,7 +154,8 @@ test("bindings honor client identity and older hosts retain filesystem persisten
   const client = new PmClient({ pmRoot, noExtensions: true });
   await client.init("legacy");
   const global = { json: true, noPager: true, quiet: true };
-  const target = bindJiraPersistence({ pm_root: pmRoot, global: { ...global, author: "legacy-author" } });
+  const target = bindJiraHostInvocation({ pm_root: pmRoot, global: { ...global, author: "legacy-author" } });
+  assert.equal(target.hostClient, undefined);
   await target.create({ title: "Existing item" });
   assert.equal((await readPmItems(target))[0]!.title, "Existing item");
   assert.equal((await client.listAllComplete()).items[0]!.author, "legacy-author");
@@ -123,10 +177,14 @@ test("bindings honor client identity and older hosts retain filesystem persisten
   const actor = "bound-client";
   const hostClient = new PmClient({ pmRoot, author: actor, noExtensions: true });
   const sdk = createExtensionCommandSdk(pmRoot, hostClient);
-  const invocation = { pm_root: pmRoot, global, sdk };
+  const coordinates = { pm_root: pmRoot, global, sdk };
+  const relativeHost = bindJiraHostInvocation({ ...coordinates, pm_root: relative(process.cwd(), pmRoot) });
+  assert.equal(relativeHost.pmRoot, pmRoot);
+  assert.equal(relativeHost.hostClient, undefined);
+  const invocation = bindJiraHostInvocation(coordinates);
   issues[0]!.key = "ONE-2";
   await assert.rejects(runImport(options, invocation, { ...atomic, atomicAuthor: actor }), /Cannot verify atomicAuthor.*omit.*atomicAuthor/i);
-  const declared = { ...invocation, global: { ...global, author: actor } };
+  const declared = bindJiraHostInvocation({ ...coordinates, global: { ...global, author: actor } });
   await assert.rejects(runImport(options, declared, { ...atomic, atomicAuthor: "other-author" }), /conflicts with the invoking host/);
   assert.equal((await readPmItems(target)).length, existingCount);
   const receipt = await runImport(options, invocation, atomic);

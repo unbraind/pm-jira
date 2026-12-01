@@ -3,9 +3,10 @@
 Issue: [#128](https://github.com/unbraind/pm-jira/issues/128).
 Work item: [pm-jira-sdwp](../.agents/pm/issues/pm-jira-sdwp.toon).
 
-When the extension host supplies a client, `readPmItems` calls its
-`listAllComplete({ includeBody: true })`. Without a host client it uses the same
-public SDK read with `{ pmRoot, cwd: pmRoot, noExtensions: true }`.
+When a registered handler receives an SDK client from the host with an absolute
+tracker path, `readPmItems` calls that client's `listAllComplete({ includeBody: true })`.
+Direct bindings and older hosts use the same public SDK read with
+`{ pmRoot, cwd: pmRoot, noExtensions: true }` and a pinned absolute path.
 The SDK requests all statuses, full metadata, strict source scanning, no
 pagination, and unbounded output amount/cost. `certifyCompleteListResult`
 independently verifies the receipts and regenerates the whole-corpus certificate.

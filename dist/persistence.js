@@ -1,6 +1,7 @@
 /** Filesystem persistence binding for the currently supported public PM SDK. */
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { importPmSdk } from "./sdk-importer.js";
+const invocationClients = new WeakMap();
 /**
  * Pin one filesystem tracker before asynchronous work can change the process cwd.
  * The SDK owns validation, locks, history, completeness and batch recovery.
@@ -10,7 +11,9 @@ export class JiraPersistence {
     /** Absolute tracker identity, shared by every SDK persistence operation. */
     pmRoot;
     /** Invocation client carries the active extension schema and mutation author. */
-    hostClient;
+    get hostClient() {
+        return invocationClients.get(this);
+    }
     /** Explicit host author for filesystem coordinators on older SDKs. */
     invocationAuthor;
     /** Observable scope of this implementation; no native database support is claimed. */
@@ -26,7 +29,6 @@ export class JiraPersistence {
         }
         else {
             this.pmRoot = resolve(target.pm_root);
-            this.hostClient = target.sdk?.client;
             this.invocationAuthor = target.global.author;
         }
         Object.freeze(this);
@@ -60,5 +62,15 @@ export class JiraPersistence {
 /** Reuse a binding or synchronously pin a path at the public operation boundary. */
 export function bindJiraPersistence(target) {
     return target instanceof JiraPersistence ? target : new JiraPersistence(target);
+}
+/** Reuse the client of the SDK dispatch that entered a registered Jira handler. */
+export function bindJiraHostInvocation(target) {
+    const binding = new JiraPersistence(target);
+    // Only registered dispatch supplies a client guaranteed to match the
+    // absolute pm_root. A public caller can pair the root with a different client.
+    const client = target.sdk?.client;
+    if (client && isAbsolute(target.pm_root))
+        invocationClients.set(binding, client);
+    return binding;
 }
 //# sourceMappingURL=persistence.js.map
