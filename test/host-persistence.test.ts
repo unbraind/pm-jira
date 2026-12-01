@@ -112,8 +112,8 @@ test("registered Jira workflows retain the active workspace and author", async t
         assert.equal(receipt.imported, 2);
         assert.equal(receipt.atomic, true);
         assert.ok(receipt.transactionId);
-        const journal = await readWorkspaceTransaction(pmRoot, receipt.transactionId);
-        assert.equal(journal?.status, "committed");
+        const journal = (await readWorkspaceTransaction(pmRoot, receipt.transactionId))!;
+        assert.equal(journal.status, "committed");
         assert.equal(journal.author, author);
         assert.equal(journal.completedStepIds.length, issueKeys.length);
         const items = (await client.listAllComplete()).items;
@@ -254,8 +254,8 @@ test("registered Jira workflows retain the active workspace and author", async t
       assert.equal(partial[0]!.author, journalAuthor);
       const resumed = await client.run("jira import", { options }) as { imported: number; transactionId: string };
       assert.equal(resumed.imported, 1);
-      const journal = await readWorkspaceTransaction(pmRoot, resumed.transactionId);
-      assert.equal(journal?.author, journalAuthor);
+      const journal = (await readWorkspaceTransaction(pmRoot, resumed.transactionId))!;
+      assert.equal(journal.author, journalAuthor);
       assert.equal(journal.status, "committed");
       const restored = (await client.listAllComplete()).items.filter(row => issueKeys.some(key => row.title.startsWith(`[${key}]`)));
       assert.equal(restored.length, 2);
