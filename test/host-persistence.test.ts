@@ -9,12 +9,19 @@ import { join, relative } from "node:path";
 import test from "node:test";
 import { generate } from "selfsigned";
 import { PmClient, commitItemMutations, createExtensionCommandSdk, decodePmTableRows, type PmEncodedTableRows, type PmTableCellEncoding, WorkspaceTransactionInterruptedError, getHistoryPath, readHistoryEntries, readWorkspaceTransaction } from "@unbrained/pm-cli/sdk";
-import { decodeToon } from "@unbrained/pm-cli/sdk/testing";
-import { readPmItems, runImport } from "../index.ts";
-import { bindJiraHostInvocation } from "../persistence.ts";
+import { createExtensionTestHarness, decodeToon } from "@unbrained/pm-cli/sdk/testing";
+import extension, { bindJiraPersistence, readPmItems, runImport, type JiraIssue } from "../index.ts";
 
 process.env.PM_TELEMETRY_DISABLED = "1";
 process.env.PM_SENTRY_DISABLED = "1";
+
+/** Construct the same issue for the interrupted direct batch and the resumed host request. */
+function hostIssue(key: string): JiraIssue {
+  return { key, fields: {
+    summary: "Nested dispatch", status: { name: "In Progress", statusCategory: { key: "indeterminate" } },
+    description: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Body" }] }] },
+  } };
+}
 
 test("registered Jira workflows retain the active workspace and author", async t => {
   const cwd = await mkdtemp(join(tmpdir(), "jira-host-"));
@@ -49,10 +56,7 @@ test("registered Jira workflows retain the active workspace and author", async t
       return;
     }
     res.setHeader("Connection", "close");
-    res.end(JSON.stringify({ isLast: true, issues: issueKeys.map(key => ({ key, fields: {
-      summary: "Nested dispatch", status: { name: "In Progress", statusCategory: { key: "indeterminate" } },
-      description: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Body" }] }] },
-    } })) }));
+    res.end(JSON.stringify({ isLast: true, issues: issueKeys.map(hostIssue) }));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -134,6 +138,28 @@ test("registered Jira workflows retain the active workspace and author", async t
     assert.deepEqual((await client.listAllComplete({ includeBody: true })).items, before.items);
   });
 
+  await t.test("registered imports recover old filesystem journals and retain actor attribution", async () => {
+    const options = { project: "ONE", host, atomic: true };
+    for (const [i, journalAuthor] of ["pm-jira", author].entries()) {
+      issueKeys = [`RECOVER-${i * 2 + 1}`, `RECOVER-${i * 2 + 2}`];
+      await assert.rejects(runImport(options, pmRoot, {
+        atomic: true, atomicAuthor: journalAuthor, issues: issueKeys.map(hostIssue),
+        commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(step) {
+          if (step.transition === "step_applied") throw new WorkspaceTransactionInterruptedError("old journal");
+        } }),
+      }), /Retry the same input to resume/);
+      const resumed = await client.run("jira import", { options }) as { imported: number; transactionId: string };
+      assert.equal(resumed.imported, 1);
+      const journal = await readWorkspaceTransaction(pmRoot, resumed.transactionId);
+      assert.equal(journal?.author, journalAuthor);
+      assert.equal(journal.status, "committed");
+      const restored = (await client.listAllComplete()).items.filter(row => issueKeys.some(key => row.title.startsWith(`[${key}]`)));
+      assert.equal(restored.length, 2);
+      assert.ok(restored.some(row => row.author === journalAuthor));
+      if (journalAuthor === author) assert.ok(restored.every(row => row.author === author));
+    }
+  });
+
   await t.test("export agrees through nested SDK dispatch and CLI JSON and TOON", async () => {
     const options = { project: "ONE", "dry-run": true };
     const plan = await client.run("jira export", { options });
@@ -146,16 +172,51 @@ test("registered Jira workflows retain the active workspace and author", async t
     const { entries, entries_encoding, ...metadata } = toon.plan;
     assert.deepEqual({ ...toon, plan: { ...metadata, entries: decodePmTableRows({ rows: entries, encoding: entries_encoding }) } }, plan);
   });
+
+  await t.test("older hosts fall back to the pinned workspace for missing or relative SDK coordinates", async () => {
+    const harness = await createExtensionTestHarness(extension, { name: "pm-jira", capabilities: ["commands", "schema", "importers", "hooks", "preflight"] });
+    const handler = harness.activation.commands.handlers.find(entry => entry.command === "jira export");
+    assert.ok(handler);
+    const otherRoot = join(cwd, "other-tracker");
+    const other = new PmClient({ pmRoot: otherRoot });
+    await other.init("other");
+    await other.create({ title: "Other workspace" });
+    const options = { project: "ONE", "dry-run": true };
+    const expected = await client.run("jira export", { options });
+    const ctx = { command: "jira export", args: [], options, global: { json: true, noPager: true, quiet: true }, pm_root: pmRoot };
+    assert.deepEqual(await handler.run(ctx), expected);
+    assert.deepEqual(await handler.run({ ...ctx, pm_root: relative(process.cwd(), pmRoot), sdk: createExtensionCommandSdk(pmRoot, other) }), expected);
+  });
 });
 
-test("bindings honor client identity and older hosts retain filesystem persistence", async t => {
+test("legacy preflight accepts complete config credentials and refuses incomplete config", async t => {
+  const harness = await createExtensionTestHarness(extension, { name: "pm-jira", capabilities: ["commands", "schema", "importers", "hooks", "preflight"] });
+  const preflight = harness.assertPreflightOverride();
+  for (const variable of ["JIRA_BASE_URL", "JIRA_EMAIL", "JIRA_API_TOKEN"]) {
+    const old = process.env[variable];
+    delete process.env[variable];
+    t.after(() => { if (old !== undefined) process.env[variable] = old; });
+  }
+  t.mock.method(process, "exit", (code: number) => { throw new Error(`preflight exit ${code}`); });
+  const ctx = {
+    command: "jira-sync import", args: [], pm_root: "", global: { json: true, quiet: true, noPager: true },
+    options: { project: "ONE", atomic: true, JIRA_BASE_URL: "https://example.invalid", JIRA_EMAIL: "fixture@example.invalid", JIRA_API_TOKEN: "synthetic" },
+    decision: {
+      enforce_item_format_gate: false, run_preflight_item_format_sync: false,
+      run_extension_migrations: false, enforce_mandatory_migration_gate: false,
+    },
+  };
+  assert.deepEqual(preflight.run(ctx), {});
+  assert.throws(() => preflight.run({ ...ctx, options: { ...ctx.options, JIRA_API_TOKEN: undefined } }), /preflight exit 2/);
+});
+
+test("direct bindings preserve the requested actor and older filesystem persistence", async t => {
   const pmRoot = await mkdtemp(join(tmpdir(), "jira-legacy-host-"));
   t.after(() => rm(pmRoot, { recursive: true, force: true }));
   const client = new PmClient({ pmRoot, noExtensions: true });
   await client.init("legacy");
   const global = { json: true, noPager: true, quiet: true };
-  const target = bindJiraHostInvocation({ pm_root: pmRoot, global: { ...global, author: "legacy-author" } });
-  assert.equal(target.hostClient, undefined);
+  const target = bindJiraPersistence({ pm_root: pmRoot, global: { ...global, author: "legacy-author" } });
   await target.create({ title: "Existing item" });
   assert.equal((await readPmItems(target))[0]!.title, "Existing item");
   assert.equal((await client.listAllComplete()).items[0]!.author, "legacy-author");
@@ -178,22 +239,18 @@ test("bindings honor client identity and older hosts retain filesystem persisten
   const hostClient = new PmClient({ pmRoot, author: actor, noExtensions: true });
   const sdk = createExtensionCommandSdk(pmRoot, hostClient);
   const coordinates = { pm_root: pmRoot, global, sdk };
-  const relativeHost = bindJiraHostInvocation({ ...coordinates, pm_root: relative(process.cwd(), pmRoot) });
-  assert.equal(relativeHost.pmRoot, pmRoot);
-  assert.equal(relativeHost.hostClient, undefined);
-  const invocation = bindJiraHostInvocation(coordinates);
+  const invocation = bindJiraPersistence(coordinates);
   issues[0]!.key = "ONE-2";
-  await assert.rejects(runImport(options, invocation, { ...atomic, atomicAuthor: actor }), /Cannot verify atomicAuthor.*omit.*atomicAuthor/i);
-  const declared = bindJiraHostInvocation({ ...coordinates, global: { ...global, author: actor } });
-  await assert.rejects(runImport(options, declared, { ...atomic, atomicAuthor: "other-author" }), /conflicts with the invoking host/);
+  await assert.rejects(runImport(options, invocation, { ...atomic, atomicAuthor: " " }), /Atomic Jira import validation failed/);
+  const declared = bindJiraPersistence({ ...coordinates, global: { ...global, author: actor } });
   assert.equal((await readPmItems(target)).length, existingCount);
-  const receipt = await runImport(options, invocation, atomic);
+  const receipt = await runImport(options, invocation, { ...atomic, atomicAuthor: actor });
   assert.ok("transactionId" in receipt && receipt.transactionId);
   assert.equal((await readWorkspaceTransaction(pmRoot, receipt.transactionId))!.author, actor);
   const replay = await runImport(options, declared, { ...atomic, atomicAuthor: ` ${actor} ` });
   assert.ok("imported" in replay && replay.imported === 0);
 
-  // An explicitly selected coordinator owns its author, even in a host binding.
+  // An explicitly selected coordinator writes the requested author.
   const explicit = await runImport(options, declared, {
     atomic: true, atomicAuthor: "coordinator-actor", commitItemMutations,
     issues: [{ ...issues[0]!, key: "CUSTOM-1" }],
@@ -202,29 +259,15 @@ test("bindings honor client identity and older hosts retain filesystem persisten
   assert.equal((await readWorkspaceTransaction(pmRoot, explicit.transactionId))!.author, "coordinator-actor");
 
   const interrupted = ["ONE-3", "ONE-4"].map(key => ({ ...issues[0]!, key }));
-  await assert.rejects(runImport(options, invocation, { atomic: true, issues: interrupted,
+  await assert.rejects(runImport(options, declared, { atomic: true, issues: interrupted,
     commitItemMutations: ({ transactionId, mutations, createCompensation }) =>
       hostClient.commitItemMutations({ transactionId, mutations, createCompensation, onTransition(step) {
         if (step.transition === "step_applied") throw new WorkspaceTransactionInterruptedError("fixture interruption");
       } }),
   }), /Retry the same input to resume/);
-  const resumed = await runImport(options, invocation, { atomic: true, issues: interrupted });
+  const resumed = await runImport(options, declared, { atomic: true, issues: interrupted });
   assert.ok("imported" in resumed && resumed.imported === 1);
   const rows = (await client.listAllComplete()).items.filter(row => /ONE-[34]/.test(row.title));
   assert.equal(rows.length, 2);
   assert.ok(rows.every(row => row.author === actor));
-
-  // The earlier filesystem importer wrote its journal as pm-jira. Resume that
-  // journal through the new host client without duplicating its first create.
-  const priorIssues = ["ONE-5", "ONE-6"].map(key => ({ ...issues[0]!, key }));
-  await assert.rejects(runImport(options, pmRoot, { atomic: true, issues: priorIssues,
-    commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(step) {
-      if (step.transition === "step_applied") throw new WorkspaceTransactionInterruptedError("old journal");
-    } }),
-  }), /Retry the same input to resume/);
-  const oldJournal = await runImport(options, invocation, { atomic: true, issues: priorIssues });
-  assert.ok("imported" in oldJournal && oldJournal.imported === 1 && oldJournal.transactionId);
-  assert.equal((await readWorkspaceTransaction(pmRoot, oldJournal.transactionId))!.author, "pm-jira");
-  const restored = (await client.listAllComplete()).items.filter(row => /ONE-[56]/.test(row.title));
-  assert.equal(restored.length, 2);
 });

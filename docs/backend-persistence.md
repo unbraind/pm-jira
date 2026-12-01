@@ -23,14 +23,11 @@ override them. On the pinned SDK the atomic import
 still reads the core `id_prefix` setting and validates transaction identity
 using that filesystem root. The host settings-section API reserves core keys.
 
-For a batch-capable host client, omit `atomicAuthor` to use the client's actor,
-including when `global.author` is absent. To cross-check an explicit
-`atomicAuthor`, the invocation must also declare the same `global.author`.
-The SDK exposes no getter for a client's private author. An unverifiable or
-conflicting author refuses before a new journal opens. Standalone callers and
-older hosts with a root-based batch coordinator can supply `atomicAuthor`
-directly. A caller that explicitly supplies `commitItemMutations` also supplies
-the coordinator responsible for that journal author.
+Only the registered dispatch handlers can attach their SDK client to a binding.
+Registered batches use that client's actor. Standalone callers can supply
+`atomicAuthor` or use the declared `global.author` when binding explicit
+coordinates. An explicitly supplied `commitItemMutations` receives the pinned
+root and the selected author.
 
 ```ts
 import { bindJiraPersistence, readPmItems, runImport } from "pm-jira";

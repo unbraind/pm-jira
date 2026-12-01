@@ -1,7 +1,7 @@
-import type { CommitItemMutationsOptions, CommitItemMutationsResult, PmClient } from "@unbrained/pm-cli/sdk";
+import type { CommitItemMutationsOptions, CommitItemMutationsResult } from "@unbrained/pm-cli/sdk";
 import type { ImportExportContext } from "@unbrained/pm-cli/sdk/authoring";
 import { type PmSdkModule } from "./sdk-importer.ts";
-/** Extension coordinates and the SDK client created by the invoking host. */
+/** Coordinates on a standalone call. The SDK field conveys no workspace authority. */
 type JiraInvocation = Pick<ImportExportContext, "pm_root" | "sdk" | "global">;
 /** Direct SDK callers can supply a tracker root or reuse an existing binding. */
 export type JiraPersistenceTarget = string | JiraPersistence | JiraInvocation;
@@ -13,9 +13,7 @@ export type JiraPersistenceTarget = string | JiraPersistence | JiraInvocation;
 export declare class JiraPersistence {
     /** Absolute tracker identity, shared by every SDK persistence operation. */
     readonly pmRoot: string;
-    /** Invocation client carries the active extension schema and mutation author. */
-    get hostClient(): PmClient | undefined;
-    /** Explicit host author for filesystem coordinators on older SDKs. */
+    /** Explicit author for standalone filesystem operations. */
     readonly invocationAuthor?: string;
     /** Observable scope of this implementation; no native database support is claimed. */
     readonly capabilities: Readonly<{
@@ -36,7 +34,5 @@ export declare class JiraPersistence {
 }
 /** Reuse a binding or synchronously pin a path at the public operation boundary. */
 export declare function bindJiraPersistence(target: JiraPersistenceTarget): JiraPersistence;
-/** Reuse the client of the SDK dispatch that entered a registered Jira handler. */
-export declare function bindJiraHostInvocation(target: JiraInvocation): JiraPersistence;
 export {};
 //# sourceMappingURL=persistence.d.ts.map

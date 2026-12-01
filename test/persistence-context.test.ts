@@ -10,6 +10,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { PmClient, acquireLockLease, createExtensionCommandSdk, getHistoryPath, readHistoryEntries, readWorkspaceTransaction, verifyHistoryEntries } from "@unbrained/pm-cli/sdk";
 import { bindJiraPersistence, readPmItems, runImport, type JiraIssue } from "../index.ts";
+import * as persistenceSource from "../persistence.ts";
+import * as persistencePackage from "../dist/persistence.js";
 
 /** Create two independent real trackers sharing the same relative path. */
 async function trackers() {
@@ -62,6 +64,9 @@ for (const atomic of [false, true]) test(`imports keep reads, settings and write
 
 
 test("public bindings pin reads, settings, creates and journals despite caller-supplied clients", async t => {
+  for (const module of [persistenceSource, persistencePackage]) {
+    assert.deepEqual(Object.keys(module).sort(), ["JiraPersistence", "bindJiraPersistence"]);
+  }
   const root = await trackers();
   t.after(() => rm(root, { recursive: true, force: true }));
   const first = join(root, "first");

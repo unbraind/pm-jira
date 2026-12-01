@@ -34,6 +34,7 @@ import type {
   PreflightOverrideContext,
 } from "@unbrained/pm-cli/sdk/authoring";
 import https from "node:https";
+import { isAbsolute } from "node:path";
 import { URL } from "node:url";
 import { createHash } from "node:crypto";
 
@@ -42,10 +43,11 @@ import type {
   BulkItemMutation,
   CommitItemMutationsOptions,
   CommitItemMutationsResult,
+  PmClient,
 } from "@unbrained/pm-cli/sdk";
 import { parseJiraOptions } from "./option-boundary.ts";
 import { importPmSdk, type PmSdkModule } from "./sdk-importer.ts";
-import { bindJiraHostInvocation, bindJiraPersistence, type JiraPersistenceTarget, type JiraPersistence } from "./persistence.ts";
+import { bindJiraPersistence, type JiraPersistenceTarget, type JiraPersistence } from "./persistence.ts";
 export { bindJiraPersistence, JiraPersistence } from "./persistence.ts";
 export type { JiraPersistenceTarget } from "./persistence.ts";
 import { compileJiraCreate } from "./create-preview.ts";
@@ -1534,10 +1536,21 @@ export function issueToItem(
   };
 }
 
+const dispatchClients = new WeakMap<JiraPersistence, PmClient>();
+
+/** Reuse a client only inside a registered handler with an absolute tracker root. */
+function bindJiraHostInvocation(ctx: Pick<ImportExportContext, "pm_root" | "global" | "sdk">): JiraPersistence {
+  const binding = bindJiraPersistence(ctx);
+  const client = ctx.sdk?.client;
+  if (client && isAbsolute(ctx.pm_root)) dispatchClients.set(binding, client);
+  return binding;
+}
+
 /** Create one ordinary import in process; preserve per-item failure and partial-success reporting. */
 async function createPmItem(persistence: JiraPersistence, item: IssueToItem): Promise<boolean> {
   try {
-    await persistence.create({
+    const writer = dispatchClients.get(persistence) ?? persistence;
+    await writer.create({
       title: item.title,
       status: item.status,
       type: item.type,
@@ -1781,22 +1794,12 @@ export async function importJiraAtomic(
   const persistence = bindJiraPersistence(pmRoot);
   const issueKeys = filtered.map(({ issue }) => issue.key);
   const transactionId = opts.atomicTransactionId ?? deriveAtomicTransactionId(jql, issueKeys);
-  const client = persistence.hostClient;
+  const client = dispatchClients.get(persistence);
   let commit = opts.commitItemMutations ? undefined : client?.commitItemMutations?.bind(client);
   const author = opts.atomicAuthor ?? persistence.invocationAuthor ?? "pm-jira";
   try {
     if (filtered.length === 0) throw new TypeError("Atomic Jira import requires at least one create.");
-    const identity = validateWorkspaceTransactionIdentity({ pmRoot: persistence.pmRoot, transactionId, author });
-    if (commit && opts.atomicAuthor !== undefined) {
-      // The public client commits under its own actor and exposes no actor
-      // getter. A second author can only be checked against a host declaration.
-      if (persistence.invocationAuthor === undefined) {
-        throw new TypeError("Cannot verify atomicAuthor because the host omitted global.author. Omit atomicAuthor to use the SDK client's actor.");
-      }
-      if (identity.author !== persistence.invocationAuthor.trim()) {
-        throw new TypeError("atomicAuthor conflicts with the invoking host's global.author.");
-      }
-    }
+    validateWorkspaceTransactionIdentity({ pmRoot: persistence.pmRoot, transactionId, author });
   } catch (error) {
     throw createCommandError(`Atomic Jira import validation failed: ${String(error)}`, EXIT_CODE.USAGE);
   }
@@ -2266,7 +2269,9 @@ export async function certifyPmItems(candidate: unknown): Promise<PmItem[]> {
 export async function readPmItems(pmRoot: JiraPersistenceTarget): Promise<PmItem[]> {
   let candidate: unknown;
   try {
-    candidate = await bindJiraPersistence(pmRoot).readComplete();
+    const binding = bindJiraPersistence(pmRoot);
+    const client = dispatchClients.get(binding);
+    candidate = client ? await client.listAllComplete({ includeBody: true }) : await binding.readComplete();
   } catch (error) {
     throw createCommandError(`Cannot read complete local items: ${String(error)} ${COMPLETE_READ_RECOVERY}`);
   }
