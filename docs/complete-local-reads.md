@@ -3,8 +3,9 @@
 Issue: [#128](https://github.com/unbraind/pm-jira/issues/128).
 Work item: [pm-jira-sdwp](../.agents/pm/issues/pm-jira-sdwp.toon).
 
-`readPmItems` calls the public SDK
-`listAllComplete({ includeBody: true }, { pmRoot, cwd: pmRoot, noExtensions: true })`.
+Inside an extension invocation, `readPmItems` calls the host client's
+`listAllComplete({ includeBody: true })`. Standalone path callers use the same
+public SDK read with `{ pmRoot, cwd: pmRoot, noExtensions: true }`.
 The SDK requests all statuses, full metadata, strict source scanning, no
 pagination, and unbounded output amount/cost. `certifyCompleteListResult`
 independently verifies the receipts and regenerates the whole-corpus certificate.

@@ -1376,22 +1376,27 @@ export async function importJiraAtomic(pmRoot, jql, filtered, opts) {
     const persistence = bindJiraPersistence(pmRoot);
     const issueKeys = filtered.map(({ issue }) => issue.key);
     const transactionId = opts.atomicTransactionId ?? deriveAtomicTransactionId(jql, issueKeys);
-    const author = opts.atomicAuthor ?? "pm-jira";
+    const author = opts.atomicAuthor ?? persistence.invocationAuthor ?? "pm-jira";
     try {
         if (filtered.length === 0)
             throw new TypeError("Atomic Jira import requires at least one create.");
-        validateWorkspaceTransactionIdentity({ pmRoot: persistence.pmRoot, transactionId, author });
+        const identity = validateWorkspaceTransactionIdentity({ pmRoot: persistence.pmRoot, transactionId, author });
+        if (persistence.hostClient?.commitItemMutations && opts.atomicAuthor !== undefined
+            && identity.author !== persistence.invocationAuthor?.trim()) {
+            throw new TypeError("Set the atomic author on the invoking SDK client.");
+        }
     }
     catch (error) {
         throw createCommandError(`Atomic Jira import validation failed: ${String(error)}`, EXIT_CODE.USAGE);
     }
-    // Resolve the SDK helpers once: commitItemMutations (guarded), plus the
-    // synchronous normalizeItemId and async readSettings used for stable id +
-    // prefix derivation. An injected commitItemMutations (tests) short-circuits
-    // the dynamic import; the id helpers are also injectable.
-    const commit = opts.commitItemMutations
-        ? opts.commitItemMutations
-        : await resolveCommitItemMutations();
+    // The host client runs batches inside the invocation's schema and author
+    // context. Older hosts and direct coordinator overrides use the root API.
+    const client = persistence.hostClient;
+    let commit = client?.commitItemMutations?.bind(client);
+    if (!commit || opts.commitItemMutations) {
+        const coordinator = opts.commitItemMutations ?? await resolveCommitItemMutations();
+        commit = batch => persistence.commit({ ...batch, author }, coordinator);
+    }
     // The complete local read already loaded the SDK in this process and refused
     // a missing one with a recovery hint before any writes, so the id helpers
     // reuse that module instead of re-mapping an import failure here.
@@ -1418,12 +1423,11 @@ export async function importJiraAtomic(pmRoot, jql, filtered, opts) {
     const mutations = filtered.map(({ issue, item }) => buildAtomicCreateMutation(item, issue.key, transactionId, idPrefix, normalizeItemId));
     let result;
     try {
-        result = await persistence.commit({
+        result = await commit({
             transactionId,
-            author,
             mutations,
             createCompensation: "delete",
-        }, commit);
+        });
     }
     catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1698,8 +1702,8 @@ export async function certifyPmItems(candidate) {
     }
 }
 /**
- * Read the full tracker in process, without extensions, page limits, rendered
- * JSON transport, or implicit active-status selection. The public SDK enforces
+ * Read the full tracker through the invocation client or a standalone SDK
+ * read with extensions disabled and no page limit. The public SDK enforces
  * strict source reads and attaches a whole-corpus certificate; revalidation
  * also checks the fields this integration consumes before any writes.
  *
@@ -2075,7 +2079,7 @@ export default defineExtension({
             ],
             flags: PULL_FLAGS,
             async run(ctx) {
-                return runImport(ctx.options, ctx.pm_root);
+                return runImport(ctx.options, ctx);
             },
         });
         // -----------------------------------------------------------------------
@@ -2084,14 +2088,14 @@ export default defineExtension({
         api.registerFlags("jira import", PULL_FLAGS);
         api.registerFlags("jira export", EXPORT_FLAGS);
         api.registerImporter("jira", async (ctx) => {
-            return runImport(optionsOrEmpty(ctx.options), ctx.pm_root);
+            return runImport(optionsOrEmpty(ctx.options), ctx);
         });
         // -----------------------------------------------------------------------
         // importer — `jira-sync` (config-driven; kept for back-compat)
         // Credentials may arrive via options (importer config) or env.
         // -----------------------------------------------------------------------
         api.registerImporter("jira-sync", async (ctx) => {
-            const persistence = bindJiraPersistence(ctx.pm_root);
+            const persistence = bindJiraPersistence(ctx);
             const options = optionsOrEmpty(ctx.options);
             // Merge importer-config creds into a virtual env so resolveCreds can read
             // them uniformly without leaking secrets into process.env.
@@ -2145,7 +2149,7 @@ export default defineExtension({
             const updateExistingFlag = readBooleanOption(options, "update-existing");
             const project = readStringOptionAliased(options, "project", "project-key");
             const fieldMap = parseFieldMap(readStringOptionAliased(options, "map", "field-map"));
-            const items = await readPmItems(ctx.pm_root);
+            const items = await readPmItems(ctx);
             // --dry-run: build and PRINT the exact Jira mutations that WOULD be made
             // from the current pm items, without resolving creds or hitting the
             // network. Uses --host if given else a placeholder base so the endpoint

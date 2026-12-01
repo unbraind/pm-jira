@@ -94,7 +94,9 @@ test("seed 0x4a495241: seeded operation sequences compare SDK readback with a se
     } };
     const imported = await importing(path, [issue], atomic) as { imported: number }; assert.equal(imported.imported, 1);
     const actual = (await state(roots[0]!)).find(item => item.description?.includes(`Jira DEMO-${number}:`)); assert.ok(actual);
-    await importedReference.create({ ...(atomic && path !== "jira-sync" ? { author: "pm-jira" } : {}), id: actual.id, title: `[DEMO-${number}] ${issue.fields.summary}`, body: "Body\r\nline",
+    // Registered importers inherit the host client actor. Direct atomic calls
+    // retain the package journal author, including on the reference tracker.
+    await importedReference.create({ ...(atomic && path === "direct" ? { author: "pm-jira" } : {}), id: actual.id, title: `[DEMO-${number}] ${issue.fields.summary}`, body: "Body\r\nline",
       description: `Jira DEMO-${number}: ${host}/browse/DEMO-${number}`, status: "open", priority: 2,
       type: "Task", deadline: "2026-12-01", tags: "first,second,v1,component:core,sprint:s1,assignee:Fixture" });
     nativeIds.push(actual.id);

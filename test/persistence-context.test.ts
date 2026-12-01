@@ -72,7 +72,7 @@ test("reusable bindings are immutable and separate processes preserve shared tra
     batchWrite: "recoverable-compensation" });
   const children = [10, 11].map(key => fork(fileURLToPath(new URL("./fixtures/persistence-worker.ts", import.meta.url)),
     [join(root, "second"), String(key)], { cwd: join(root, "first"),
-      env: { PATH: process.env.PATH, PM_AUTHOR: "jira-fixture" }, silent: true }));
+      env: { PATH: process.env.PATH, PM_AUTHOR: "jira-fixture", PM_TELEMETRY_DISABLED: "1", PM_SENTRY_DISABLED: "1" }, silent: true }));
   const exits = children.map(child => once(child, "exit"));
   t.after(() => { for (const child of children) if (child.exitCode === null) child.kill(); });
   for (const [message] of await Promise.all(children.map(child => once(child, "message")))) assert.equal(message, "ready");

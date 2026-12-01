@@ -4,9 +4,9 @@ description: "Seeded older-input replays of an atomic-imported issue can reuse a
 type: Issue
 status: open
 priority: 1
-tags: []
+tags[1]: "gh:unbraind/pm-jira#244"
 created_at: "2026-10-25T23:23:20.390Z"
-updated_at: "2026-10-25T23:23:21.283Z"
+updated_at: "2026-12-01T06:19:24.621Z"
 author: codex-agent
 acceptance_criteria: Revalidate expected target revisions through SDK reads on every retry and recovery; Older-input replay never overwrites local edits or relationships and does not reuse mismatched journals; Seeded replay tests compare all native fields read back through the SDK
 files[1]{path,scope}:

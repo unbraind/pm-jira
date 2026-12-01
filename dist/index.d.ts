@@ -683,8 +683,8 @@ export declare function mapPmTypeToJira(pmType: string | undefined, override?: s
  */
 export declare function certifyPmItems(candidate: unknown): Promise<PmItem[]>;
 /**
- * Read the full tracker in process, without extensions, page limits, rendered
- * JSON transport, or implicit active-status selection. The public SDK enforces
+ * Read the full tracker through the invocation client or a standalone SDK
+ * read with extensions disabled and no page limit. The public SDK enforces
  * strict source reads and attaches a whole-corpus certificate; revalidation
  * also checks the fields this integration consumes before any writes.
  *

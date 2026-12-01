@@ -1,7 +1,10 @@
-import type { CommitItemMutationsOptions, CommitItemMutationsResult } from "@unbrained/pm-cli/sdk";
+import type { CommitItemMutationsOptions, CommitItemMutationsResult, PmClient } from "@unbrained/pm-cli/sdk";
+import type { ImportExportContext } from "@unbrained/pm-cli/sdk/authoring";
 import { type PmSdkModule } from "./sdk-importer.ts";
-/** A tracker root or a reusable binding; this is not an arbitrary backend adapter. */
-export type JiraPersistenceTarget = string | JiraPersistence;
+/** Extension coordinates and the SDK client created by the invoking host. */
+type JiraInvocation = Pick<ImportExportContext, "pm_root" | "sdk" | "global">;
+/** Direct SDK callers can supply a tracker root or reuse an existing binding. */
+export type JiraPersistenceTarget = string | JiraPersistence | JiraInvocation;
 /**
  * Pin one filesystem tracker before asynchronous work can change the process cwd.
  * The SDK owns validation, locks, history, completeness and batch recovery.
@@ -10,6 +13,10 @@ export type JiraPersistenceTarget = string | JiraPersistence;
 export declare class JiraPersistence {
     /** Absolute tracker identity, shared by every SDK persistence operation. */
     readonly pmRoot: string;
+    /** Invocation client carries the active extension schema and mutation author. */
+    readonly hostClient?: PmClient;
+    /** Explicit host author for filesystem coordinators on older SDKs. */
+    readonly invocationAuthor?: string;
     /** Observable scope of this implementation; no native database support is claimed. */
     readonly capabilities: Readonly<{
         readonly backend: "filesystem";
@@ -17,7 +24,7 @@ export declare class JiraPersistence {
         readonly batchWrite: "recoverable-compensation";
     }>;
     /** Bind synchronously, without accessing the tracker or loading extensions. */
-    constructor(pmRoot: string);
+    constructor(target: string | JiraInvocation);
     /** Read all bodies and lifecycle states using the SDK completeness contract. */
     readComplete(): Promise<import("@unbrained/pm-cli/sdk").PmCompleteListResult>;
     /** Read authoritative settings for this tracker, including its identifier prefix. */
@@ -29,4 +36,5 @@ export declare class JiraPersistence {
 }
 /** Reuse a binding or synchronously pin a path at the public operation boundary. */
 export declare function bindJiraPersistence(target: JiraPersistenceTarget): JiraPersistence;
+export {};
 //# sourceMappingURL=persistence.d.ts.map
