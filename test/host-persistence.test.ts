@@ -1,16 +1,17 @@
 /** Exercise the registered Jira workflows inside a real host SDK invocation. */
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import https from "node:https";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import test from "node:test";
+import { promisify } from "node:util";
 import { generate } from "selfsigned";
 import { PmClient, commitItemMutations, createExtensionCommandSdk, decodePmTableRows, type PmEncodedTableRows, type PmTableCellEncoding, WorkspaceTransactionInterruptedError, getHistoryPath, readHistoryEntries, readWorkspaceTransaction } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness, decodeToon } from "@unbrained/pm-cli/sdk/testing";
-import extension, { bindJiraPersistence, readPmItems, runImport, type JiraIssue } from "../index.ts";
+import extension, { bindJiraPersistence, buildExportPlan, buildSearchRequest, discoverJiraTransitionPlan, extractJiraKey, issueToItem, itemToJiraPayload, jiraProvenance, readPmItems, resolveCreds, runExportPush, runImport, type JiraIssue } from "../index.ts";
 
 process.env.PM_TELEMETRY_DISABLED = "1";
 process.env.PM_SENTRY_DISABLED = "1";
@@ -94,7 +95,7 @@ test("registered Jira workflows retain the active workspace and author", async t
     });
   }
 
-  await t.test("the legacy importer commits and replays one batch using config credentials", async () => {
+  await t.test("the legacy importer commits and replays one batch using SDK invocation credentials", async () => {
     const email = "config@example.invalid";
     const token = "synthetic-config";
     expectedAuth = `Basic ${Buffer.from(`${email}:${token}`).toString("base64")}`;
@@ -136,6 +137,100 @@ test("registered Jira workflows retain the active workspace and author", async t
     }
     assert.equal(requests, sent);
     assert.deepEqual((await client.listAllComplete({ includeBody: true })).items, before.items);
+  });
+
+  await t.test("Jira URL consumers refuse unsafe bases without printing or persisting their contents", async t => {
+    const messages: string[] = [];
+    t.mock.method(console, "error", (...args: unknown[]) => messages.push(args.join(" ")));
+    const baseline = (await client.listAllComplete({ includeBody: true })).items;
+    const sent = requests;
+    const sentinel = "unsafe-url-probe";
+    const unsafe = [
+      `https://${sentinel}@example.invalid`,
+      `https://:${sentinel}@example.invalid`,
+      `https://user:${sentinel}%40example@example.invalid`,
+      `https://example.invalid/?access_token=${sentinel}`,
+      `https://example.invalid/#${sentinel}`,
+      `https://[${sentinel}`,
+      `http://${sentinel}.example.invalid`,
+    ];
+    const safePlan = buildExportPlan([{ title: "Plan" }], host);
+    for (const host of unsafe) {
+      /** Verify both the expected error and the public error representation. */
+      const refuses = (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /Use an HTTPS Jira URL without credentials, query, or fragment/);
+        assert.ok(![String(error), JSON.stringify(error)].some(value => value.includes(sentinel)));
+        return true;
+      };
+      for (const [command, options] of [
+        ["jira sync", { project: "ONE", dryRun: true, host }],
+        ["jira import", { project: "ONE", dryRun: true, host }],
+        ["jira-sync import", { project: "ONE", dryRun: true, JIRA_BASE_URL: host }],
+        ["jira-sync import", { project: "ONE", JIRA_BASE_URL: host }],
+        ["jira export", { project: "ONE", dryRun: true, host }],
+        ["jira export", { project: "ONE", host }],
+        ["jira export", { project: "ONE", push: true, host }],
+      ] as const) {
+        await assert.rejects(client.run(command, { options }), refuses);
+      }
+      assert.throws(() => buildSearchRequest(host, "project = ONE", undefined, 1), refuses);
+      assert.throws(() => buildExportPlan([{ title: "Plan" }], host), refuses);
+      assert.throws(() => issueToItem(hostIssue("ONE-99"), host), refuses);
+      assert.throws(() => jiraProvenance("ONE-99", host), refuses);
+      const oldMarker = `Jira ONE-99: ${host}`;
+      assert.throws(() => extractJiraKey(oldMarker), refuses);
+      assert.throws(() => itemToJiraPayload({ title: "Plan", description: oldMarker }), refuses);
+      assert.throws(() => buildExportPlan([{ title: "Plan", body: `Jira ONE-1: https://example.invalid/browse/ONE-1\n${oldMarker}` }], "https://example.invalid"), refuses);
+      assert.throws(() => resolveCreds({}, { ...credentials, JIRA_BASE_URL: host }), refuses);
+      await assert.rejects(runImport({ project: "ONE", host }, pmRoot, { issues: [] }), refuses);
+      await assert.rejects(runExportPush({ ...safePlan, entries: [
+        safePlan.entries[0]!, { ...safePlan.entries[0]!, endpoint: host },
+      ] }, { authHeader: "synthetic", updateExisting: true }, {
+        post: async () => assert.fail("unsafe batch reached POST"),
+        put: async () => assert.fail("unsafe batch reached PUT"),
+      }), refuses);
+    }
+    assert.ok(!messages.some(line => line.includes(sentinel)));
+    assert.equal(requests, sent);
+    assert.deepEqual((await client.listAllComplete({ includeBody: true })).items, baseline);
+  });
+
+  await t.test("the documented CLI command commits an atomic batch and emits safe JSON and TOON", async () => {
+    const ca = join(cwd, "jira-ca.pem");
+    await writeFile(ca, cert);
+    const cli = resolve("node_modules/@unbrained/pm-cli/dist/cli.js");
+    const env = { ...process.env, JIRA_BASE_URL: host, NODE_EXTRA_CA_CERTS: ca };
+    const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
+    const legacySection = readme.split(/^### Legacy importer: /m)[1]?.split(/^## /m)[0];
+    const example = legacySection?.match(/^pm jira import --project PROJ --atomic$/m)?.[0];
+    assert.ok(example, "the README must show an explicit atomic CLI command");
+    const args = [cli, "--path", pmRoot, ...example.split(" ").slice(1).map(word => word === "PROJ" ? "ONE" : word)];
+    issueKeys = ["CLI-1", "CLI-2"];
+    const first = await promisify(execFile)(process.execPath, [...args, "--json"], { env });
+    const committed = JSON.parse(first.stdout) as { imported: number; atomic: boolean; transactionId: string };
+    assert.equal(committed.imported, 2);
+    assert.equal(committed.atomic, true);
+    const journal = await readWorkspaceTransaction(pmRoot, committed.transactionId);
+    assert.equal(journal?.completedStepIds.length, 2);
+    const replay = await promisify(execFile)(process.execPath, args, { env });
+    const receipt = decodeToon(replay.stdout) as { imported: number; transactionId: string };
+    assert.equal(receipt.imported, 0);
+    assert.equal(receipt.transactionId, committed.transactionId);
+
+    const before = requests;
+    const unsafe = "https://synthetic-user:synthetic-url-secret@example.invalid";
+    for (const format of [[], ["--json"]]) {
+      for (const flags of [[], ["--host", unsafe]]) {
+        const diagnostic = spawnSync(process.execPath, [...args, "--dry-run", ...flags, ...format], {
+          env: { ...env, JIRA_BASE_URL: flags.length === 0 ? unsafe : host }, encoding: "utf8",
+        });
+        assert.equal(diagnostic.status, 2);
+        assert.match(diagnostic.stdout + diagnostic.stderr, /Use an HTTPS Jira URL/);
+        assert.ok(!(diagnostic.stdout + diagnostic.stderr).includes("synthetic-url-secret"));
+      }
+    }
+    assert.equal(requests, before);
   });
 
   await t.test("registered imports recover old filesystem journals and retain actor attribution", async () => {
@@ -213,6 +308,8 @@ test("legacy preflight accepts complete config credentials and refuses incomplet
   };
   assert.deepEqual(preflight.run(ctx), {});
   assert.throws(() => preflight.run({ ...ctx, options: { ...ctx.options, JIRA_API_TOKEN: undefined } }), /preflight exit 2/);
+  const missing = await discoverJiraTransitionPlan({ issue: "ONE-1", target: "closed" }, { host: "https://example.invalid" });
+  assert.equal(missing.kind === "refused" && missing.code, "discovery_failed");
 });
 
 test("direct bindings preserve the requested actor and older filesystem persistence", async t => {

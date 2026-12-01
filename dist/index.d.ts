@@ -405,6 +405,7 @@ export interface JiraCreds {
     /** Pre-built `Basic <b64>` header value, ready to send. */
     authHeader: string;
 }
+/** Resolve the HTTPS endpoint and separate Jira credentials, using a redacted usage refusal for invalid input. */
 export declare function resolveCreds(options: Record<string, unknown>, envLike?: NodeJS.ProcessEnv): JiraCreds;
 /** Canonical lifecycle targets supported by Jira transition planning. */
 export type JiraLifecycleTarget = PmStatus;

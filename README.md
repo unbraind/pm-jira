@@ -29,7 +29,7 @@ Jira Data Center's separate search contract is not implemented.
 - **Fail-fast preflight credential gate** — a network-mutating `pm jira sync` / `pm jira import` (and `pm jira export --push`) aborts immediately with a clear, actionable message **before any pm-store read or Jira call** if `JIRA_BASE_URL` / `JIRA_EMAIL` / `JIRA_API_TOKEN` are missing. `--dry-run` and `pm jira validate` are exempt (offline). See [Preflight gate](#preflight-gate).
 - Optional, opt-in **export-on-write hook** (`PM_JIRA_PUSH_ON_WRITE`) — best-effort, never breaks your pm command, no-op without credentials
 - Jira provenance (key + browse URL) persisted in the item description and declared as `jira_key` / `jira_url` schema fields; on export, items that already carry a Jira key become an `update` (PUT) instead of a duplicate create
-- Works as a `pm jira sync`/`pm jira import` command, a `pm jira export` exporter, and a config-driven `jira-sync` importer
+- Works as a `pm jira sync`/`pm jira import` command, a `pm jira export` exporter, and a legacy SDK importer named `jira-sync`
 
 > **Which features need live Jira credentials?** Everything except the actual network round-trip is usable and testable offline. Building JQL, previewing requests/mutations with `--dry-run`, field mapping in both directions, and `pm jira validate` all work with **no creds and no network**. You only need `JIRA_BASE_URL` / `JIRA_EMAIL` / `JIRA_API_TOKEN` for: a real import fetch, `pm jira export --push` (creating/updating issues), and live reachability.
 
@@ -295,41 +295,23 @@ present, and it can never fail your `pm` command (the pm hook runtime swallows
 any error). It intentionally does **not** auto-POST on every write; use the
 explicit, reviewable `pm jira export --push` to mirror items upstream.
 
-### Importer: `jira-sync` (config-driven)
+### Legacy importer: `jira-sync`
 
-Use the `jira-sync` importer in your pm-cli config for automated syncing:
+Use the supported `jira import` CLI flags to select a project and run a
+recoverable batch:
 
-```json
-{
-  "importers": {
-    "jira-sync": {
-      "project": "PROJ",
-      "maxResults": 300
-    }
-  }
-}
+```bash
+pm jira import --project PROJ --atomic
+pm jira import --project PROJ --atomic --dry-run --json
 ```
 
-Credentials are read from environment variables or from the importer config:
-
-```json
-{
-  "importers": {
-    "jira-sync": {
-      "JIRA_BASE_URL": "https://company.atlassian.net",
-      "JIRA_EMAIL": "you@company.com",
-      "JIRA_API_TOKEN": "<jira-api-token>",
-      "project": "PROJ"
-    }
-  }
-}
-```
-
-The config-driven importer creates items individually by default. Set
-`"atomic": true` in its configuration to use the same recoverable batch as
-`pm jira import --atomic` and `pm jira sync --atomic`. An SDK call to
-`jira-sync import` with `dryRun: true` returns the search request without
-fetching or writing.
+The CLI uses `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN` from the
+environment. Embedded callers can pass explicit `options` to
+`PmClient.run("jira-sync import", { options })`, including `project`, `atomic`,
+`dryRun` and the three Jira environment-style keys. Without `atomic: true`,
+the legacy importer creates items individually. The preview returns the
+search request without fetching or writing. Use an HTTPS base URL without
+embedded credentials, query parameters, or a fragment.
 
 ## Status Mapping
 
