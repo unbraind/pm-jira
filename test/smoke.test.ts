@@ -376,6 +376,31 @@ test("resolveCreds accepts --host as the base-URL source", () => {
   assert.ok(creds.authHeader.startsWith("Basic "));
 });
 
+test("host normalization is idempotent across the documented host forms", () => {
+  const creds = { JIRA_EMAIL: "a@b.c", JIRA_API_TOKEN: "tok" } as NodeJS.ProcessEnv;
+  const normalize = (value: string): string => resolveCreds({ host: value }, creds).baseUrl;
+  const forms = [
+    "https://company.atlassian.net", // documented default: plain host, no slash
+    "https://company.atlassian.net/", // trailing slash
+    "https://example.invalid/jira//", // double trailing slash (review thread case)
+    "https://example.invalid:8443/jira/", // HTTPS port plus subpath
+    "https://example.invalid/jira", // subpath, already normalized
+    "https://EXAMPLE.invalid/Jira/", // mixed-case host and path
+    "https://example.invalid///", // root-only slashes
+  ];
+  for (const form of forms) {
+    const once = normalize(form);
+    assert.strictEqual(normalize(once), once, `normalizing the normalized base must return the same value: ${form}`);
+  }
+  // The review thread case yields one single-slash join with the API path.
+  assert.strictEqual(normalize("https://example.invalid/jira//"), "https://example.invalid/jira");
+});
+
+test("buildSearchRequest joins the thread's double-trailing-slash host on one slash", () => {
+  const req = buildSearchRequest("https://example.invalid/jira//", "project = P", undefined, 100);
+  assert.ok(req.url.startsWith("https://example.invalid/jira/rest/api/3/search/jql"), req.url);
+});
+
 // --- command / importer / exporter graceful no-creds ----------------------
 // Behavioural tests below exercise the registered sync command, jira importer,
 // and jira exporter through pm's REAL dispatch engine (runCommand / runImporter /

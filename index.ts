@@ -875,13 +875,13 @@ export interface JiraCreds {
 const JIRA_URL_ERROR = "Use an HTTPS Jira URL without credentials, query, or fragment. Set the base with --host or JIRA_BASE_URL and supply credentials separately.";
 const JIRA_PREVIEW_BASE = "https://<JIRA_BASE_URL>";
 
-/** Validate before a configured URL can reach a request, receipt, diagnostic, or item. */
+/** Validate before a configured URL can reach a request, receipt, diagnostic, or item. Idempotent: the complete trailing-slash suffix is removed so normalizing an already-normalized base returns the same value. */
 function checkedJiraUrl(value: string): string {
   const parsed = URL.parse(value);
   if (parsed?.protocol !== "https:" || parsed.username || parsed.password || value.includes("?") || value.includes("#")) {
     throw createPmCliExpectedError(JIRA_URL_ERROR, { exitCode: EXIT_CODE.USAGE, context: { code: "invalid_jira_url" } });
   }
-  return parsed.origin + parsed.pathname.replace(/\/$/, "");
+  return parsed.origin + parsed.pathname.replace(/\/+$/, "");
 }
 
 /** Offline plans can describe an endpoint even when the caller has no Jira configuration. */
