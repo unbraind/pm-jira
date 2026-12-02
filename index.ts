@@ -7,7 +7,7 @@
 // Capabilities (see manifest.json):
 //   commands  — `pm jira sync` (legacy, full-featured pull) + `pm jira validate`
 //   importers — `pm jira import` (native import pipeline: pull issues via JQL)
-//             — `jira-sync` (config-driven importer, kept for back-compat)
+//             — `jira-sync` (legacy importer, kept for back-compat)
 //             — `pm jira export` exporter (registerExporter is gated by the
 //               `importers` capability; `exporters` is NOT a valid manifest
 //               token). Renders pm items as Jira-create payloads; only POSTs
@@ -34,6 +34,7 @@ import type {
   PreflightOverrideContext,
 } from "@unbrained/pm-cli/sdk/authoring";
 import https from "node:https";
+import { isAbsolute } from "node:path";
 import { URL } from "node:url";
 import { createHash } from "node:crypto";
 
@@ -42,6 +43,7 @@ import type {
   BulkItemMutation,
   CommitItemMutationsOptions,
   CommitItemMutationsResult,
+  PmClient,
 } from "@unbrained/pm-cli/sdk";
 import { parseJiraOptions } from "./option-boundary.ts";
 import { importPmSdk, type PmSdkModule } from "./sdk-importer.ts";
@@ -63,7 +65,7 @@ export type { JqlSelectionPage, JqlVisibilityEvidence, JqlSelectionSnapshot, Jql
 
 
 /** Host-owned semantic codes and expected-error factory resolved through the supported loader. */
-const { createPmCliExpectedError, EXIT_CODE, WorkspaceTransactionInterruptedError, validateWorkspaceTransactionIdentity } = await importPmSdk();
+const { createPmCliExpectedError, isPmCliExpectedError, EXIT_CODE, WorkspaceTransactionInterruptedError, validateWorkspaceTransactionIdentity } = await importPmSdk();
 export { EXIT_CODE };
 
 /** Create a host-recognized expected failure, retaining the package's default exit code. */
@@ -662,6 +664,7 @@ export function plainTextToAdf(text: string): {
 // ---------------------------------------------------------------------------
 
 const JIRA_MARKER = /^Jira ([A-Z][A-Z0-9]+-\d+): (\S+)\s*$/m;
+const JIRA_MARKERS = new RegExp(JIRA_MARKER.source, "gm");
 
 /**
  * Build the provenance marker line stored in a pm item's description.
@@ -674,7 +677,7 @@ const JIRA_MARKER = /^Jira ([A-Z][A-Z0-9]+-\d+): (\S+)\s*$/m;
  * @returns The marker line.
  */
 export function jiraProvenance(key: string, browseUrl: string): string {
-  return `Jira ${key}: ${browseUrl}`;
+  return `Jira ${key}: ${checkedJiraUrl(browseUrl)}`;
 }
 
 /**
@@ -687,7 +690,7 @@ export function extractJiraKey(text: string | undefined): { key: string; url: st
   if (!text) return undefined;
   const m = text.match(JIRA_MARKER);
   if (!m) return undefined;
-  return { key: m[1]!, url: m[2]! };
+  return { key: m[1]!, url: checkedJiraUrl(m[2]!) };
 }
 
 // ---------------------------------------------------------------------------
@@ -869,16 +872,32 @@ export interface JiraCreds {
   authHeader: string;
 }
 
-// Resolve Jira credentials from options (--host) + env. Returns a structured
-// createCommandError (numeric exitCode) when anything is missing rather than throwing
-// a bare Error, so the CLI exits non-zero exactly once with a helpful message.
+const JIRA_URL_ERROR = "Use an HTTPS Jira URL without credentials, query, or fragment. Set the base with --host or JIRA_BASE_URL and supply credentials separately.";
+const JIRA_PREVIEW_BASE = "https://<JIRA_BASE_URL>";
+
+/** Validate before a configured URL can reach a request, receipt, diagnostic, or item. Idempotent: the complete trailing-slash suffix is removed so normalizing an already-normalized base returns the same value. */
+function checkedJiraUrl(value: string): string {
+  const parsed = URL.parse(value);
+  if (parsed?.protocol !== "https:" || parsed.username || parsed.password || value.includes("?") || value.includes("#")) {
+    throw createPmCliExpectedError(JIRA_URL_ERROR, { exitCode: EXIT_CODE.USAGE, context: { code: "invalid_jira_url" } });
+  }
+  return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+}
+
+/** Offline plans can describe an endpoint even when the caller has no Jira configuration. */
+function jiraPlanBase(value: string): string {
+  return value === JIRA_PREVIEW_BASE ? value : checkedJiraUrl(value);
+}
+
+/** Resolve the HTTPS endpoint and separate Jira credentials, using a redacted usage refusal for invalid input. */
 export function resolveCreds(
   options: Record<string, unknown>,
   envLike: NodeJS.ProcessEnv = process.env
 ): JiraCreds {
-  const baseUrl =
+  const configuredBase =
     readStringOption(options, "host") ??
     (envLike["JIRA_BASE_URL"]?.trim() || undefined);
+  const baseUrl = configuredBase === undefined ? undefined : checkedJiraUrl(configuredBase);
   const token = envLike["JIRA_API_TOKEN"]?.trim() || undefined;
   const email = envLike["JIRA_EMAIL"]?.trim() || undefined;
 
@@ -897,7 +916,17 @@ export function resolveCreds(
   }
 
   const authHeader = `Basic ${Buffer.from(`${email}:${token}`).toString("base64")}`;
-  return { baseUrl: baseUrl!.replace(/\/$/, ""), email: email!, token: token!, authHeader };
+  return { baseUrl: baseUrl!, email: email!, token: token!, authHeader };
+}
+
+/** Overlay legacy importer credentials without modifying the process environment. */
+function legacyImporterEnv(options: Record<string, unknown>): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const name of ["JIRA_BASE_URL", "JIRA_API_TOKEN", "JIRA_EMAIL"]) {
+    const value = readStringOption(options, name);
+    if (value !== undefined) env[name] = value;
+  }
+  return env;
 }
 
 /** Canonical lifecycle targets supported by Jira transition planning. */
@@ -1046,15 +1075,12 @@ export async function discoverJiraTransitionPlan(intent: JiraTransitionIntent, o
   }
   try {
     const creds = resolveCreds(options);
-    const base = new URL(creds.baseUrl);
-    if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) {
-      return transitionRefusal("invalid_input", "Use an HTTPS Jira base URL without credentials, query or fragment.");
-    }
     const endpoint = `${creds.baseUrl}/rest/api/3/issue/${encodeURIComponent(intent.issue)}`;
     const issue: unknown = JSON.parse(await httpsGet(`${endpoint}?fields=status`, creds.authHeader));
     const transitions: unknown = JSON.parse(await httpsGet(`${endpoint}/transitions?expand=transitions.fields&includeUnavailableTransitions=false`, creds.authHeader));
     return planJiraTransition(intent, issue, transitions);
-  } catch {
+  } catch (error) {
+    if (isPmCliExpectedError(error) && error.code === "invalid_jira_url") return transitionRefusal("invalid_input", JIRA_URL_ERROR);
     return transitionRefusal("discovery_failed", "Check Jira credentials, Browse Projects and Transition Issues permissions, issue visibility and connectivity; retry discovery. No writes were attempted.");
   }
 }
@@ -1163,12 +1189,6 @@ export function isMutatingJiraInvocation(
   switch (command) {
     case "jira sync":
     case "jira import":
-    // `jira-sync import` is the deprecated config-driven importer alias. It
-    // reaches the same network pull as `jira import`, so it is mutating on the
-    // same terms. Scoping the preflight override to a command list made this
-    // omission load-bearing: the previously global registration covered the
-    // alias by accident, and a narrower scope without a matching classifier
-    // entry would let it run uncredentialed.
     case "jira-sync import":
       // Network pull unless previewing.
       return !dryRun;
@@ -1514,7 +1534,7 @@ export function issueToItem(
   const type = typePin ?? mapJiraIssueType(issue.fields.issuetype?.name);
 
   const rawBody = adfToPlainText(issue.fields.description);
-  const browseUrl = `${baseUrl.replace(/\/$/, "")}/browse/${issue.key}`;
+  const browseUrl = `${checkedJiraUrl(baseUrl)}/browse/${issue.key}`;
   return {
     title: `[${issue.key}] ${issue.fields.summary}`,
     status,
@@ -1530,10 +1550,21 @@ export function issueToItem(
   };
 }
 
+const dispatchClients = new WeakMap<JiraPersistence, PmClient>();
+
+/** Reuse a client only inside a registered handler with an absolute tracker root. */
+function bindJiraHostInvocation(ctx: Pick<ImportExportContext, "pm_root" | "global" | "sdk">): JiraPersistence {
+  const binding = bindJiraPersistence(ctx);
+  const client = ctx.sdk?.client;
+  if (client && isAbsolute(ctx.pm_root)) dispatchClients.set(binding, client);
+  return binding;
+}
+
 /** Create one ordinary import in process; preserve per-item failure and partial-success reporting. */
 async function createPmItem(persistence: JiraPersistence, item: IssueToItem): Promise<boolean> {
   try {
-    await persistence.create({
+    const writer = dispatchClients.get(persistence) ?? persistence;
+    await writer.create({
       title: item.title,
       status: item.status,
       type: item.type,
@@ -1777,7 +1808,9 @@ export async function importJiraAtomic(
   const persistence = bindJiraPersistence(pmRoot);
   const issueKeys = filtered.map(({ issue }) => issue.key);
   const transactionId = opts.atomicTransactionId ?? deriveAtomicTransactionId(jql, issueKeys);
-  const author = opts.atomicAuthor ?? "pm-jira";
+  const client = dispatchClients.get(persistence);
+  let commit = opts.commitItemMutations ? undefined : client?.commitItemMutations?.bind(client);
+  const author = opts.atomicAuthor ?? persistence.invocationAuthor ?? "pm-jira";
   try {
     if (filtered.length === 0) throw new TypeError("Atomic Jira import requires at least one create.");
     validateWorkspaceTransactionIdentity({ pmRoot: persistence.pmRoot, transactionId, author });
@@ -1785,13 +1818,12 @@ export async function importJiraAtomic(
     throw createCommandError(`Atomic Jira import validation failed: ${String(error)}`, EXIT_CODE.USAGE);
   }
 
-  // Resolve the SDK helpers once: commitItemMutations (guarded), plus the
-  // synchronous normalizeItemId and async readSettings used for stable id +
-  // prefix derivation. An injected commitItemMutations (tests) short-circuits
-  // the dynamic import; the id helpers are also injectable.
-  const commit: CommitItemMutations = opts.commitItemMutations
-    ? opts.commitItemMutations
-    : await resolveCommitItemMutations();
+  // The host client runs batches inside the invocation's schema and author
+  // context. Older hosts and direct coordinator overrides use the root API.
+  if (!commit) {
+    const coordinator = opts.commitItemMutations ?? await resolveCommitItemMutations();
+    commit = batch => persistence.commit({ ...batch, author }, coordinator);
+  }
   // The complete local read already loaded the SDK in this process and refused
   // a missing one with a recovery hint before any writes, so the id helpers
   // reuse that module instead of re-mapping an import failure here.
@@ -1824,12 +1856,11 @@ export async function importJiraAtomic(
 
   let result: CommitItemMutationsResult;
   try {
-    result = await persistence.commit({
+    result = await commit({
       transactionId,
-      author,
       mutations,
       createCompensation: "delete",
-    }, commit);
+    });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     const outcome = err instanceof WorkspaceTransactionInterruptedError
@@ -1847,8 +1878,8 @@ export async function importJiraAtomic(
   return { created, recovered: Boolean(result?.recovered), transactionId };
 }
 
-// Shared import core for both `pm jira sync`, `pm jira import` and the
-// `jira-sync` importer. Throws createCommandError (semantic exitCode) on failure.
+// Shared import core for `pm jira sync` and `pm jira import`, including
+// the atomic and preview modes of the legacy `jira-sync` importer.
 // Build the exact Jira search GET request that an import WOULD issue. Pure +
 // offline-testable; used both by the live fetch and by --dry-run preview.
 /**
@@ -1908,7 +1939,7 @@ export function buildSearchRequest(
   maxResults: number
 ): JiraSearchRequest {
   const url =
-    `${baseUrl.replace(/\/$/, "")}/rest/api/3/search/jql` +
+    `${jiraPlanBase(baseUrl)}/rest/api/3/search/jql` +
     `?jql=${encodeURIComponent(jql)}` +
     `&fields=${encodeURIComponent(SEARCH_FIELDS)}` +
     (nextPageToken === undefined ? "" : `&nextPageToken=${encodeURIComponent(nextPageToken)}`) +
@@ -1928,7 +1959,7 @@ export interface ImportRunOptions {
   statusFilter?: string;
   /** Import all creates atomically via commitItemMutations (pm-cli >=2026.7.20). */
   atomic?: boolean;
-  /** Author attributed to the atomic transaction journal (defaults to `pm-jira`). */
+  /** Journal author for an explicit or standalone coordinator. A host batch uses its invocation actor. */
   atomicAuthor?: string;
   /** Stable original issue-set identity retained while excluding prior imports. */
   atomicTransactionId?: string;
@@ -1961,7 +1992,17 @@ export interface ImportRunOptions {
 export async function runImport(
   options: Record<string, unknown>,
   pmRoot: JiraPersistenceTarget,
-  opts: ImportRunOptions = {}
+  opts: ImportRunOptions = {},
+) {
+  return runImportWithEnv(options, pmRoot, opts, process.env);
+}
+
+/** Run the shared import with the selected command's credential environment. */
+async function runImportWithEnv(
+  options: Record<string, unknown>,
+  pmRoot: JiraPersistenceTarget,
+  opts: ImportRunOptions,
+  env: NodeJS.ProcessEnv,
 ) {
   options = parseJiraOptions(options);
   const project = readStringOptionAliased(options, "project", "project-key");
@@ -1989,10 +2030,8 @@ export async function runImport(
   // (from --host or JIRA_BASE_URL, else a placeholder). Mirrors the exporter's
   // offline --dry-run, and keeps the preflight gate's "skip dry-run" correct.
   if (dryRun) {
-    const dryRunBaseUrl = (
-      readStringOption(options, "host") ??
-      (process.env["JIRA_BASE_URL"]?.trim() || "https://<JIRA_BASE_URL>")
-    ).replace(/\/$/, "");
+    const dryRunBaseUrl = readStringOption(options, "host") ??
+      (env["JIRA_BASE_URL"]?.trim() || JIRA_PREVIEW_BASE);
     const request = buildSearchRequest(dryRunBaseUrl, jql, undefined, maxResults);
     console.error(`[dry-run] No network call will be made.`);
     console.error(`[dry-run] JQL: ${jql}`);
@@ -2024,13 +2063,13 @@ export async function runImport(
     issues = opts.issues;
     // A base URL is only needed to build the per-issue browse URL; use the
     // configured host/env or a placeholder so issueToItem stays pure offline.
-    const seamBaseUrl = (
+    const seamBaseUrl = checkedJiraUrl(
       readStringOption(options, "host") ??
-      (process.env["JIRA_BASE_URL"]?.trim() || "https://example.atlassian.net")
-    ).replace(/\/$/, "");
+      (env["JIRA_BASE_URL"]?.trim() || "https://example.atlassian.net")
+    );
     creds = { baseUrl: seamBaseUrl, email: "", token: "", authHeader: "" };
   } else {
-    creds = resolveCreds(options);
+    creds = resolveCreds(options, env);
     console.error(`Fetching issues from Jira... (JQL: ${jql})${atomic ? " (atomic)" : ""}`);
     try {
       issues = await fetchAllJiraIssues(
@@ -2231,8 +2270,8 @@ export async function certifyPmItems(candidate: unknown): Promise<PmItem[]> {
 }
 
 /**
- * Read the full tracker in process, without extensions, page limits, rendered
- * JSON transport, or implicit active-status selection. The public SDK enforces
+ * Read the full tracker through the invocation client or a standalone SDK
+ * read with extensions disabled and no page limit. The public SDK enforces
  * strict source reads and attaches a whole-corpus certificate; revalidation
  * also checks the fields this integration consumes before any writes.
  *
@@ -2242,7 +2281,9 @@ export async function certifyPmItems(candidate: unknown): Promise<PmItem[]> {
 export async function readPmItems(pmRoot: JiraPersistenceTarget): Promise<PmItem[]> {
   let candidate: unknown;
   try {
-    candidate = await bindJiraPersistence(pmRoot).readComplete();
+    const binding = bindJiraPersistence(pmRoot);
+    const client = dispatchClients.get(binding);
+    candidate = client ? await client.listAllComplete({ includeBody: true }) : await binding.readComplete();
   } catch (error) {
     throw createCommandError(`Cannot read complete local items: ${String(error)} ${COMPLETE_READ_RECOVERY}`);
   }
@@ -2260,7 +2301,9 @@ async function existingJiraUrls(pmRoot: JiraPersistenceTarget): Promise<Map<stri
   const items = await readPmItems(pmRoot);
   const urls = new Map<string, Set<string>>();
   for (const item of items) {
-    const url = item.jira_url ?? extractJiraKey(item.description)?.url ?? extractJiraKey(item.body)?.url;
+    const url = item.jira_url === undefined
+      ? extractJiraKey(item.description)?.url ?? extractJiraKey(item.body)?.url
+      : checkedJiraUrl(item.jira_url);
     if (url) {
       const ids = urls.get(url) ?? new Set<string>();
       ids.add(item.id!);
@@ -2306,6 +2349,7 @@ export function itemToJiraPayload(
 
   const summary = (item.title ?? "(untitled)").trim() || "(untitled)";
   const bodyText = item.body || item.description || "";
+  for (const marker of bodyText.matchAll(JIRA_MARKERS)) checkedJiraUrl(marker[2]!);
   const issuetypeName = richMapping
     ? mapPmTypeToJira(item.type, fieldMap?.["issuetype"] ?? fieldMap?.["type"])
     : "Task";
@@ -2349,7 +2393,7 @@ export function buildExportPlan(
   baseUrl: string,
   opts: { projectKey?: string; fieldMap?: FieldMap; richMapping?: boolean } = {}
 ): ExportPlan {
-  const cleanBase = baseUrl.replace(/\/$/, "");
+  const cleanBase = jiraPlanBase(baseUrl);
   const entries: ExportPlanEntry[] = items.map((item) => {
     const provenance = extractJiraKey(item.description) ?? extractJiraKey(item.body);
     const payload = itemToJiraPayload(item, {
@@ -2439,6 +2483,7 @@ export async function runExportPush(
   opts: { authHeader: string; updateExisting: boolean; createContract?: unknown },
   deps: ExportPushDeps = { post: httpsPost, put: httpsPut }
 ): Promise<ExportPushResult> {
+  for (const entry of plan.entries) checkedJiraUrl(entry.endpoint);
   let entries: ExportPushEntry[] = plan.entries;
   // Prevalidate the complete batch before any POST/PUT. Recompile on each call;
   // a prior ready preview is never trusted as a durable execution plan.
@@ -2695,8 +2740,9 @@ export default defineExtension({
         // crash here (parity with the pre-typing behaviour).
         const command: string = ctx?.command ?? "";
         const options: Record<string, unknown> = ctx?.options ?? {};
-        if (jiraPreflightShouldFailFast(command, options, process.env)) {
-          const diag = diagnoseCreds(options, process.env);
+        const env = command === "jira-sync import" ? legacyImporterEnv(options) : process.env;
+        if (jiraPreflightShouldFailFast(command, options, env)) {
+          const diag = diagnoseCreds(options, env);
           process.stderr.write(jiraPreflightErrorMessage(command, diag) + "\n");
           process.exit(EXIT_CODE.USAGE);
         }
@@ -2738,11 +2784,11 @@ export default defineExtension({
         "pm jira sync --project PROJ --assignee currentUser() --updated-since -7d",
         "pm jira sync --project PROJ --issue-type Bug --status-map 'QA=blocked,Done=closed'",
         "pm jira sync --project PROJ --map 'issuetype=Task,assignee=skip'",
-        "pm jira sync --project PROJ --atomic # all-or-nothing import (pm-cli >=2026.7.20)",
+        "pm jira sync --project PROJ --atomic # recoverable batch import (pm-cli >=2026.7.20)",
       ],
       flags: PULL_FLAGS,
       async run(ctx) {
-        return runImport(ctx.options, ctx.pm_root);
+        return runImport(ctx.options, bindJiraHostInvocation(ctx));
       },
     });
 
@@ -2753,25 +2799,21 @@ export default defineExtension({
     api.registerFlags("jira export", EXPORT_FLAGS);
 
     api.registerImporter("jira", async (ctx: ImportExportContext) => {
-      return runImport(optionsOrEmpty(ctx.options), ctx.pm_root);
+      return runImport(optionsOrEmpty(ctx.options), bindJiraHostInvocation(ctx));
     });
 
     // -----------------------------------------------------------------------
-    // importer — `jira-sync` (config-driven; kept for back-compat)
-    // Credentials may arrive via options (importer config) or env.
+    // importer — `jira-sync` (legacy SDK invocation options)
+    // Credentials may arrive via SDK options or the environment.
     // -----------------------------------------------------------------------
     api.registerImporter("jira-sync", async (ctx: ImportExportContext) => {
-      const persistence = bindJiraPersistence(ctx.pm_root);
       const options = optionsOrEmpty(ctx.options);
-      // Merge importer-config creds into a virtual env so resolveCreds can read
-      // them uniformly without leaking secrets into process.env.
-      const envLike: NodeJS.ProcessEnv = {
-        ...process.env,
-        ...(typeof options["JIRA_BASE_URL"] === "string" ? { JIRA_BASE_URL: options["JIRA_BASE_URL"] } : {}),
-        ...(typeof options["JIRA_API_TOKEN"] === "string" ? { JIRA_API_TOKEN: options["JIRA_API_TOKEN"] } : {}),
-        ...(typeof options["JIRA_EMAIL"] === "string" ? { JIRA_EMAIL: options["JIRA_EMAIL"] } : {}),
-      };
-      const creds = resolveCreds(options, envLike);
+      const persistence = bindJiraHostInvocation(ctx);
+      const env = legacyImporterEnv(options);
+      if (readBooleanOption(options, "atomic") || readBooleanOption(options, "dry-run")) {
+        return runImportWithEnv(options, persistence, {}, env);
+      }
+      const creds = resolveCreds(options, env);
       const project = readStringOptionAliased(options, "project", "project-key");
       const customJql = readStringOption(options, "jql");
       const maxResults = readNumberOption(options, "max-results") ?? 500;
@@ -2832,7 +2874,7 @@ export default defineExtension({
       const updateExistingFlag = readBooleanOption(options, "update-existing");
       const project = readStringOptionAliased(options, "project", "project-key");
       const fieldMap = parseFieldMap(readStringOptionAliased(options, "map", "field-map"));
-      const items = await readPmItems(ctx.pm_root);
+      const items = await readPmItems(bindJiraHostInvocation(ctx));
 
       // --dry-run: build and PRINT the exact Jira mutations that WOULD be made
       // from the current pm items, without resolving creds or hitting the
@@ -2841,7 +2883,7 @@ export default defineExtension({
       if (dryRun) {
         const baseUrl =
           readStringOption(options, "host") ??
-          (process.env["JIRA_BASE_URL"]?.trim() || "https://<JIRA_BASE_URL>");
+          (process.env["JIRA_BASE_URL"]?.trim() || JIRA_PREVIEW_BASE);
         const plan = buildExportPlan(items, baseUrl, {
           projectKey: project,
           fieldMap,
@@ -2932,7 +2974,7 @@ export default defineExtension({
 
       const baseUrl =
         readStringOption(options, "host") ??
-        (process.env["JIRA_BASE_URL"]?.trim() || "https://<JIRA_BASE_URL>");
+        (process.env["JIRA_BASE_URL"]?.trim() || JIRA_PREVIEW_BASE);
       const plan = buildExportPlan(items, baseUrl, {
         projectKey: project,
         fieldMap,
