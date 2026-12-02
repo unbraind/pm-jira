@@ -24,6 +24,12 @@ function hostIssue(key: string): JiraIssue {
   } };
 }
 
+test("persistence docs distinguish export marker validation from import jira_url validation", async () => {
+  const docs = await readFile(new URL("../docs/backend-persistence.md", import.meta.url), "utf8");
+  assert.match(docs, /Export planning applies the same check only to URLs in the text\s+provenance markers it reads\./);
+  assert.match(docs, /Import deduplication validates the stored `jira_url`\s+when present and falls back to text provenance when that field is absent\./);
+});
+
 test("registered Jira workflows retain the active workspace and author", async t => {
   const cwd = await mkdtemp(join(tmpdir(), "jira-host-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));

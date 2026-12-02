@@ -42,8 +42,9 @@ const result = await runImport({ project: "DEMO" }, target, { atomic: true });
 The example performs a live Jira read and requires the existing credential gates.
 Import previews return before reading the tracker or contacting Jira. Preview
 and live endpoints require an HTTPS base without credentials, a query, or a
-fragment. The same check applies to Jira provenance URLs carried by tracker
-items. Repair an unsafe stored Jira marker at its source before exporting.
+fragment. Export planning applies the same check only to URLs in the text
+provenance markers it reads. Import deduplication validates the stored `jira_url`
+when present and falls back to text provenance when that field is absent.
 URL refusals use a fixed diagnostic that omits the input value.
 
 ## Persistence inventory
@@ -85,7 +86,7 @@ The existing `pm-jira-d3tp` item owns this diagnostic correction.
 
 ## Remaining roadmap and acceptance
 
-The pinned SDK `2026.11.24` exposes `PmClientOptions` with only `pmRoot`, `cwd`,
+The pinned SDK `2026.11.29` exposes `PmClientOptions` with only `pmRoot`, `cwd`,
 `author` and `noExtensions`. `CommitItemMutationsOptions.pmRoot` and
 `CommitWorkspaceTransactionOptions.pmRoot` are required. The public declarations
 contain no native persistence backend selector. Bound client transaction methods
