@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.12.4 - 2026-12-04
+
+### Dependencies
+
+- Bump @unbrained/pm-cli ([#249](https://github.com/unbraind/pm-jira/pull/249))
+
 ## 2026.12.3 - 2026-12-03
 
 ### Dependencies
