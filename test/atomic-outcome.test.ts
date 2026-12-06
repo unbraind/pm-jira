@@ -557,7 +557,7 @@ test("unverifiable compensation history is not treated as a missing item", async
   const first = (await readHistoryEntries(path, target.id))[0]!;
   // Use the real audit writer to create a discontinuity in this disposable history.
   await appendHistoryEntry(path, { ...first, op: "update", before_hash: first.after_hash });
-  await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected }), /history/i);
+  await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected }), { message: "Cannot verify the SDK item audit history." });
   assert.deepEqual(await readWorkspaceTransaction(root, tx), before);
   assert.deepEqual(await readPmItems(root), []);
 });

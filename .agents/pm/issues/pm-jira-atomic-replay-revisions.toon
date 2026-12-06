@@ -6,10 +6,10 @@ status: open
 priority: 1
 tags[1]: "gh:unbraind/pm-jira#244"
 created_at: "2026-10-25T23:23:20.390Z"
-updated_at: "2026-12-06T18:16:29.029Z"
+updated_at: "2026-12-06T18:21:18.522Z"
 author: codex-agent
 acceptance_criteria: Revalidate expected target revisions through SDK reads on every retry and recovery; Older-input replay never overwrites local edits or relationships and does not reuse mismatched journals; Seeded replay tests compare all native fields read back through the SDK
-comments[12]{created_at,author,text}:
+comments[14]{created_at,author,text}:
   "2026-12-06T16:32:52.683Z",codex-sol,"Main 6eec2fe still passes a key-only journal back to the SDK for changed mapped content. Plan: inspect the public journal receipt and current target revisions, avoid replaying completed plans for existing Jira identities, preserve original SDK plan validation for interrupted attempts, and check authoritative target readback after commit."
   "2026-12-06T16:43:42.085Z",codex-sol,"Revert proof on origin/main 6eec2fe: the five new targeted regressions failed (0 passed, 5 failed) against the same real SDK. They cover changed committed input, separate Jira sites, occupied future ID, unstarted transaction step, and an intervening local revision. The SDK still validates the original interrupted plan. The under-lock ownership gap is reproduced and tracked in unbraind/pm-cli#1827 and pm-jira-h213."
   "2026-12-06T16:50:57.892Z",codex-sol,"Focused SDK runs passed 14 atomic-outcome tests and 116 other affected tests, including the 50-sequence deterministic replay model. Build, source/test typechecks, docstring lint and diff whitespace checks passed. Exact-head CI is a separate gate."
@@ -22,6 +22,8 @@ comments[12]{created_at,author,text}:
   "2026-12-06T18:07:08.463Z",codex-sol,"Continuation linked atomic and outcome suites passed 61 of 61. The real SDK matrix crosses all nine transition callbacks with same-order, reordered and changed-payload retries. A child process exits after the SDK delete write and before journal cleanup; recovery retires the old plan and commits a durable successor. Additional tests prove ordinary deletion refusal, successor recovery, and historical site ownership. Typechecks, docstring lint and diff whitespace passed."
   "2026-12-06T18:14:38.874Z",codex-sol,"Exact head a4f8a23 passed Node 22 and CodeQL. Node 26 stopped at the coverage gate. Additional review found that a committed successor could be hidden by its retired predecessor's exact-plan check. A regression fails on a4f8a23 after success: changed Jira content still hits the retired plan mismatch. The fix follows a published successor first and defers to its own phase and plan, while still validating the retired plan before creating any successor."
   "2026-12-06T18:16:26.819Z",codex-sol,"Follow-up linked atomic and outcome suites passed 66 of 66. Added real SDK negative tests for an ineligible expanded retry, malformed retained creates, contradictory step results, unverifiable audits and an ordinary deletion with a copied audit message. The completed-successor regression also passes after failing on a4f8a23. Typechecks, docstring lint and diff whitespace passed."
+  "2026-12-06T18:20:45.747Z",codex-sol,"Exact head b9b435b passed Node 22, Node 26, the configured 100 percent line/branch/function coverage gate, CodeQL and Greptile. Follow-up review found the history corruption test's broad message matcher could accept a distinct ownership guard. The assertion now requires the SDK audit verification error. The prior successor report remains attached to its original a4f8a23 change and is covered by the passing successor regression."
+  "2026-12-06T18:21:15.806Z",codex-sol,"Audit-verification revert proof: disabling only the verifier in a disposable copy made the old broad assertion incorrectly pass, but the tightened test failed with the separate ownership refusal instead of the required audit-verification error. The tightened test passes with the verifier enabled."
 files[8]{path,scope}:
   index.ts,project
   persistence.ts,project
