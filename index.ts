@@ -2356,9 +2356,11 @@ async function reconcileAtomicImport(
     for (const [index, target] of pending.entries()) {
       if (!target.present) continue;
       const step = journal?.stepIds[index];
-      if (!step || !journal?.startedStepIds.includes(step)
-        || (journal.completedStepIds.includes(step) && recorded.get(target.id) !== step)) {
+      if (!step || !journal?.startedStepIds.includes(step)) {
         atomicConflict(transactionId, "a local record occupies a target the interrupted plan never started.");
+      }
+      if (journal.completedStepIds.includes(step) && recorded.get(target.id) !== step) {
+        atomicConflict(transactionId, "a local target does not match its recorded step in the ordered plan.");
       }
       // A started but not yet recorded step may have crossed the write
       // boundary. The SDK still validates the original ordered plan.

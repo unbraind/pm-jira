@@ -209,6 +209,9 @@ test("retry refuses when a recorded target has lost its Jira identity", async t 
   await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected }), /recorded target is missing or its Jira identity changed/);
   assert.deepEqual(await readPmItems(root), before);
   assert.deepEqual(await readWorkspaceTransaction(root, tx), journal);
+  await client.delete(target.id!, { force: true });
+  await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected }), /recorded target is missing or its Jira identity changed/);
+  assert.deepEqual(await readWorkspaceTransaction(root, tx), journal);
 });
 
 test("a prepared plan cannot claim Jira identities written under unrelated local IDs", async t => {
@@ -237,6 +240,42 @@ test("an SDK acknowledgement for a different transaction does not certify the re
     commitItemMutations: batch => commitItemMutations({ ...batch, transactionId: tx }),
   }), /acknowledgement has no committed journal receipt/);
   assert.equal((await readWorkspaceTransaction(root, tx))?.status, "committed");
+});
+
+
+test("retry does not submit started targets under another step's position", async t => {
+  const root = await tracker();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const selected = issues();
+  let recorded = 0;
+  await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected,
+    commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(event) {
+      if (event.transition === "step_recorded" && ++recorded === 2) throw new WorkspaceTransactionInterruptedError("Position boundary");
+    } }),
+  }), /Position boundary/);
+  const before = await readPmItems(root);
+  await assert.rejects(() => runImport(options, root, { atomic: true, issues: [...selected].reverse() }), /target does not match its recorded step/);
+  assert.deepEqual(await readPmItems(root), before);
+  const resumed = await runImport(options, root, { atomic: true, issues: selected });
+  assert.ok("imported" in resumed && resumed.imported === 0);
+});
+
+test("post-commit readback does not count an occupant the coordinator adopted without starting a create", async t => {
+  const root = await tracker();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
+  const selected = issues().slice(0, 1);
+  let foreignId: string | undefined;
+  await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected,
+    commitItemMutations: async batch => {
+      foreignId = batch.mutations[0]!.id;
+      await client.create({ id: foreignId, title: "Concurrent local item", description: issueToItem(selected[0]!, options.host).description });
+      return commitItemMutations(batch);
+    },
+  }), /committed, but target readback changed/);
+  assert.ok(foreignId);
+  assert.equal((await client.get(foreignId)).item.title, "Concurrent local item");
+  assert.equal((await readPmItems(root)).length, 1);
 });
 
 
