@@ -52,6 +52,7 @@ test("registered Jira workflows retain the active workspace and author", async t
   https.globalAgent.options.ca = cert;
   t.after(() => { https.globalAgent.options.ca = previousCa; });
   let issueKeys: string[] = [];
+  let revisedSummary: string | undefined;
   let expectedAuth: string | undefined;
   let requests = 0;
   const server = https.createServer({ cert, key }, (req, res) => {
@@ -63,7 +64,10 @@ test("registered Jira workflows retain the active workspace and author", async t
       return;
     }
     res.setHeader("Connection", "close");
-    res.end(JSON.stringify({ isLast: true, issues: issueKeys.map(hostIssue) }));
+    res.end(JSON.stringify({ isLast: true, issues: issueKeys.map(key => {
+      const issue = hostIssue(key);
+      return revisedSummary ? { ...issue, fields: { ...issue.fields, summary: revisedSummary } } : issue;
+    }) }));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -250,7 +254,10 @@ test("registered Jira workflows retain the active workspace and author", async t
     for (const [i, journalAuthor] of ["pm-jira", author].entries()) {
       issueKeys = [`RECOVER-${i * 2 + 1}`, `RECOVER-${i * 2 + 2}`];
       await assert.rejects(runImport(options, pmRoot, {
-        atomic: true, atomicAuthor: journalAuthor, issues: issueKeys.map(hostIssue),
+        atomic: true, atomicAuthor: journalAuthor, issues: issueKeys.map(key => {
+      const issue = hostIssue(key);
+      return revisedSummary ? { ...issue, fields: { ...issue.fields, summary: revisedSummary } } : issue;
+    }),
         commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(step) {
           if (step.transition === "step_applied") throw new WorkspaceTransactionInterruptedError("old journal");
         } }),
@@ -270,6 +277,44 @@ test("registered Jira workflows retain the active workspace and author", async t
       assert.equal(retained?.author, journalAuthor);
       assert.equal(added?.author, author);
     }
+  });
+
+  await t.test("real SDK harness reconciles a later Jira revision and exports current local data", async () => {
+    const harness = await createExtensionTestHarness(extension, {
+      name: "pm-jira", capabilities: ["commands", "schema", "importers", "hooks", "preflight"],
+    });
+    const target = { pmRoot, global: { author } };
+    t.after(async () => { await harness.deactivate(); });
+    issueKeys = ["MATRIX-1"];
+    const options = { project: "ONE", host, atomic: true };
+    const first = await harness.runImporter({ ...target, importer: "jira", options });
+    const receipt = first.result as { imported: number; transactionId: string };
+    assert.equal(receipt.imported, 1);
+    const original = (await client.listAllComplete({ includeBody: true })).items.find(row => row.title.startsWith("[MATRIX-1]"))!;
+    assert.equal(original.status, "in_progress");
+    assert.equal(original.body, "Body");
+    const parent = await client.create({ id: "fixture-matrix-parent", title: "Native parent", type: "Epic" });
+    await client.update(original.id, { parent: parent.item.id, status: "blocked", body: "Edited via SDK", tags: "matrix" });
+    const before = (await client.get(original.id, { full: true })).item;
+    assert.equal(before.parent, parent.item.id);
+    revisedSummary = "Remote revision";
+    try {
+      const retry = await harness.runImporter({ ...target, importer: "jira", options });
+      assert.equal((retry.result as typeof receipt).imported, 0);
+      assert.equal((retry.result as typeof receipt).transactionId, receipt.transactionId);
+    } finally { revisedSummary = undefined; }
+    const exported = await harness.runExporter({ ...target, exporter: "jira", options: { project: "ONE", host, "dry-run": true } });
+    const { plan } = exported.result as { plan: ReturnType<typeof buildExportPlan> };
+    const edit = plan.entries.find(row => row.op === "update" && row.endpoint.endsWith("/MATRIX-1"));
+    assert.ok(edit);
+    assert.match(JSON.stringify(edit), /Edited via SDK/);
+    assert.deepEqual((await client.get(original.id, { full: true })).item, before);
+    assert.equal((await readWorkspaceTransaction(pmRoot, receipt.transactionId))?.status, "committed");
+    await client.delete(original.id, { force: true });
+    const afterDelete = await client.run("jira import", { options }) as typeof receipt;
+    assert.equal(afterDelete.imported, 0);
+    assert.equal(afterDelete.transactionId, receipt.transactionId);
+    assert.ok(!(await client.listAllComplete()).items.some(row => row.id === original.id));
   });
 
   await t.test("export agrees through nested SDK dispatch and CLI JSON and TOON", async () => {

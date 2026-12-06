@@ -29,10 +29,26 @@ export declare class JiraPersistence {
     readSettings(): Promise<import("@unbrained/pm-cli/sdk").PmSettings>;
     /** Create through the SDK with the same extension behavior as ordinary imports. */
     create(options: Parameters<PmSdkModule["create"]>[0]): Promise<import("@unbrained/pm-cli/sdk").CreateResult>;
-    /** Commit through the resolved SDK coordinator without a per-call root override. */
+    /** Older filesystem peers lack the public journal or revision reader. */
+    supportsReconciliation(): Promise<boolean>;
+    /** Read the validated journal through the same authority that owns this binding. */
+    transaction(transactionId: string): Promise<import("@unbrained/pm-cli/sdk").WorkspaceTransactionJournal | undefined>;
+    /** Read a full authoritative item hash without deriving it from list projections. */
+    revision(id: string): Promise<string>;
+    /** Read the original provenance description from a verified first item version. */
+    createdDescription(id: string): Promise<string | undefined>;
+    /** Read the last two verified audit entries, including an item's retained tombstone. */
+    lastItemEvents(id: string): Promise<Pick<NonNullable<Awaited<ReturnType<PmSdkModule["runHistory"]>>["history"]>[number], "op" | "message">[]>;
+    /** Finish an interrupted rollback and persist the replacement identity through the SDK. */
+    supersedeTransaction(transactionId: string, supersededBy: string, author: string, reason: string): Promise<import("@unbrained/pm-cli/sdk").WorkspaceTransactionJournal>;
+    /** Run an explicitly selected filesystem coordinator with our pinned root. */
     commit(options: Omit<CommitItemMutationsOptions, "pmRoot">, coordinator: (options: CommitItemMutationsOptions) => Promise<CommitItemMutationsResult>): Promise<CommitItemMutationsResult>;
+    /** Prefer the host coordinator, falling back only to the compatible filesystem SDK. */
+    commitWithHost(options: Omit<CommitItemMutationsOptions, "pmRoot">, coordinator: () => Promise<(options: CommitItemMutationsOptions) => Promise<CommitItemMutationsResult>>, override?: (options: CommitItemMutationsOptions) => Promise<CommitItemMutationsResult>): Promise<CommitItemMutationsResult>;
 }
 /** Reuse a binding or synchronously pin a path at the public operation boundary. */
 export declare function bindJiraPersistence(target: JiraPersistenceTarget): JiraPersistence;
+/** Attach the trusted dispatcher client without accepting it on standalone coordinates. */
+export declare function bindJiraHostInvocation(ctx: JiraInvocation): JiraPersistence;
 export {};
 //# sourceMappingURL=persistence.d.ts.map

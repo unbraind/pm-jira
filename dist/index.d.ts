@@ -615,11 +615,11 @@ export interface ImportRunOptions {
     atomicTransactionId?: string;
     /** Test seam: inject the commit coordinator (skips SDK resolution). */
     commitItemMutations?: CommitItemMutations;
-    /** Test seam: inject readSettings (skips SDK resolution). */
+    /** Test seam for the low-level importJiraAtomic settings read. */
     readSettings?: (pmRoot: string) => Promise<{
         id_prefix?: string;
     }>;
-    /** Test seam: inject normalizeItemId (skips SDK resolution). */
+    /** Test seam for low-level importJiraAtomic ID normalization. */
     normalizeItemId?: (input: string, prefix: string) => string;
     /**
      * Test seam: a pre-fetched issue set. When set, the live Jira fetch (and

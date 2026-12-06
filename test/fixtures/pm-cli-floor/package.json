@@ -1,0 +1,15 @@
+{
+  "name": "pm-jira-sdk-floor-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./sdk": {
+      "types": "./sdk.d.mts",
+      "import": "./sdk.mjs"
+    }
+  },
+  "dependencies": {
+    "@unbrained/pm-cli": "2026.10.4"
+  }
+}

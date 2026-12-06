@@ -67,8 +67,9 @@
   },
   "devDependencies": {
     "@types/node": "26.6.11",
-    "@unbrained/pm-cli": "2026.12.1",
+    "@unbrained/pm-cli": "2026.12.6",
     "pm-changelog": "2026.11.30",
+    "pm-jira-sdk-floor-fixture": "file:test/fixtures/pm-cli-floor",
     "pm-ops": "2026.11.27",
     "selfsigned": "5.5.0",
     "typescript": "7.0.2",
