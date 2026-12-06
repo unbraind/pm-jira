@@ -136,7 +136,9 @@ Upstream work is tracked in [#1587](https://github.com/unbraind/pm-cli/issues/15
   its writer lock and durably retires the original ID. Jira re-reads the
   tracker and uses the named successor for forward writes because the SDK
   cannot recreate IDs reserved by tombstones. An interrupted successor is
-  reachable by the same Jira batch. The retained format and audit checks are
+  reachable by the same Jira batch. After a successor is published, it supplies
+  the active plan or completed receipt. Its retired predecessor never blocks
+  normal read-only replay of a completed successor. The format and audit checks are
   conservative until a typed API is available in
   [pm-cli#1828](https://github.com/unbraind/pm-cli/issues/1828). The tombstone
   restriction is tracked in [pm-cli#1829](https://github.com/unbraind/pm-cli/issues/1829).

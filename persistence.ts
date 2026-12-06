@@ -99,7 +99,7 @@ export class JiraPersistence {
   }
 
   /** Read the last two verified audit entries, including an item's retained tombstone. */
-  async lastItemEvents(id: string): Promise<Pick<NonNullable<Awaited<ReturnType<PmSdkModule["runHistory"]>>["history"]>[number], "op" | "message" | "before_hash" | "after_hash">[]> {
+  async lastItemEvents(id: string): Promise<Pick<NonNullable<Awaited<ReturnType<PmSdkModule["runHistory"]>>["history"]>[number], "op" | "message">[]> {
     const host = dispatchClients.get(this);
     const sdk = await importPmSdk();
     const options = { verify: true, compact: false, order: "newest_first", limit: "2" } as const;

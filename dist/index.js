@@ -1806,6 +1806,10 @@ async function planAtomicRetry(persistence, transactionId, journal, targets, loc
         atomicConflict(transactionId, "the SDK journal was abandoned or its retirement is pending.");
     }
     const retired = phase === "abandoned";
+    // The retired plan gates creation of a successor, not its later reads. A
+    // published successor has its own authoritative phase and plan checks.
+    if (retired && await persistence.transaction(successor))
+        return { kind: "successor", successor };
     const rollback = phase === "compensating" || phase === "compensated" || retired;
     const replay = phase === "applying" || rollback;
     const pending = replay
@@ -1824,8 +1828,8 @@ async function planAtomicRetry(persistence, transactionId, journal, targets, loc
                 // needs matching verified apply and compensate audit entries. The SDK
                 // still checks live ownership before deleting any existing item.
                 if (latest ? latest.op !== "delete" || latest.message !== `${marker} compensate`
-                    || preceding?.op !== "create" || !(preceding.message === `${marker} apply` || preceding.message?.startsWith(`${marker} apply | `))
-                    || preceding.after_hash !== latest.before_hash : recorded.has(target.id)) {
+                    || preceding?.op !== "create" || preceding.message?.split(" | ", 1)[0] !== `${marker} apply`
+                    : recorded.has(target.id)) {
                     atomicConflict(transactionId, "a missing target has no verified SDK compensation. Inspect the SDK journal and item history.");
                 }
             }
