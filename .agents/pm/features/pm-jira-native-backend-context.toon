@@ -6,10 +6,26 @@ status: open
 priority: 2
 tags[3]: "gh:unbraind/pm-jira#242",sdk-gap,"upstream:pm-cli#1587"
 created_at: "2026-11-06T16:50:18.734Z"
-updated_at: "2026-12-01T06:30:49.491Z"
+updated_at: "2026-12-06T16:51:03.638Z"
 author: codex-astra
 acceptance_criteria: "Use the shared native SDK context for settings, identity, complete reads, writes, history and transactions without a tracker directory or subprocess bridge; Preserve filesystem callers and dry-run/auth gates; declare capabilities and refuse unsupported CAS/history/transactions before writes or emit an explicitly weaker receipt; Review compatibility separately before changing the dependency floor"
 parent: pm-jira-backend-context
+comments[3]{created_at,author,text}:
+  "2026-12-06T16:32:49.412Z",codex-sol,"Main 6eec2fe includes host-client binding from 35600f3, but locked registry SDK 2026.12.6 still requires filesystem coordinates. Filed the concrete consumer contract in unbraind/pm-cli#1826 under the existing native roadmap. The Jira workaround keeps a single filesystem SDK boundary with bound client operations where available."
+  "2026-12-06T16:43:50.455Z",codex-sol,"The filesystem adapter now routes reads, ordinary creates, transaction status, target revision and batch writes through one binding. The registered client is preferred and standalone public calls retain pinned filesystem coordinates. Core identity settings still require the public root API; no native substitute or tracker file I/O was added."
+  "2026-12-06T16:50:53.192Z",codex-sol,"Linked binding and peer-floor declarations passed 9 tests. A disposable install of the published 2026.10.4 SDK imported one item, replayed zero and read back one item; the first-class toolchain remains 2026.12.6. The test-only nested peer fixture keeps the real old SDK out of the main bin and production graph."
+files[7]{path,scope}:
+  index.ts,project
+  package-lock.json,project
+  package.json,project
+  persistence.ts,project
+  test/coverage-runtime.test.ts,project
+  test/fixtures/pm-cli-floor/package.json,project
+  test/persistence-context.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  npm exec -- node --test --test-concurrency=2 test/persistence-context.test.ts test/compatibility-floor.test.ts,project,codex-sol,"2026-12-06T16:39:18.651Z",local_mutation,feat/jira-native-sdk-1206
 docs[1]{path,scope}:
   docs/backend-persistence.md,project
+github_number: 242
+github_url: "https://github.com/unbraind/pm-jira/issues/242"
 body: ""

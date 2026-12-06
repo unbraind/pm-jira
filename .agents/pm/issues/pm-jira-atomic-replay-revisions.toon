@@ -6,9 +6,24 @@ status: open
 priority: 1
 tags[1]: "gh:unbraind/pm-jira#244"
 created_at: "2026-10-25T23:23:20.390Z"
-updated_at: "2026-12-01T06:19:24.621Z"
+updated_at: "2026-12-06T16:51:11.781Z"
 author: codex-agent
 acceptance_criteria: Revalidate expected target revisions through SDK reads on every retry and recovery; Older-input replay never overwrites local edits or relationships and does not reuse mismatched journals; Seeded replay tests compare all native fields read back through the SDK
-files[1]{path,scope}:
+comments[3]{created_at,author,text}:
+  "2026-12-06T16:32:52.683Z",codex-sol,"Main 6eec2fe still passes a key-only journal back to the SDK for changed mapped content. Plan: inspect the public journal receipt and current target revisions, avoid replaying completed plans for existing Jira identities, preserve original SDK plan validation for interrupted attempts, and check authoritative target readback after commit."
+  "2026-12-06T16:43:42.085Z",codex-sol,"Revert proof on origin/main 6eec2fe: the five new targeted regressions failed (0 passed, 5 failed) against the same real SDK. They cover changed committed input, separate Jira sites, occupied future ID, unstarted transaction step, and an intervening local revision. The SDK still validates the original interrupted plan. The under-lock ownership gap is reproduced and tracked in unbraind/pm-cli#1827 and pm-jira-h213."
+  "2026-12-06T16:50:57.892Z",codex-sol,"Focused SDK runs passed 14 atomic-outcome tests and 116 other affected tests, including the 50-sequence deterministic replay model. Build, source/test typechecks, docstring lint and diff whitespace checks passed. Exact-head CI is a separate gate."
+files[6]{path,scope}:
+  index.ts,project
+  persistence.ts,project
+  test/atomic-outcome.test.ts,project
+  test/atomic.test.ts,project
+  test/coverage-runtime.test.ts,project
   test/create-preview-model.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  npm exec -- node --test --test-concurrency=2 test/atomic-outcome.test.ts test/atomic.test.ts test/create-preview-model.test.ts test/coverage-runtime.test.ts,project,codex-sol,"2026-12-06T16:39:16.113Z",local_mutation,feat/jira-native-sdk-1206
+docs[1]{path,scope}:
+  docs/backend-persistence.md,project
+github_number: 244
+github_url: "https://github.com/unbraind/pm-jira/issues/244"
 body: ""

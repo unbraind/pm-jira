@@ -6,10 +6,21 @@ status: open
 priority: 2
 tags[4]: "gh:unbraind/pm-jira#243",sdk-gap,"upstream:pm-cli#1588","upstream:pm-cli#1589"
 created_at: "2026-11-06T16:50:20.331Z"
-updated_at: "2026-12-01T06:19:12.386Z"
+updated_at: "2026-12-06T16:51:08.274Z"
 author: codex-astra
 acceptance_criteria: "Run identical synthetic import/export/reconcile scenarios on filesystem and a native backend with no tracker directory; Verify custom fields, body, status, references, complete-read refusal, deterministic replay, interruption/resume, concurrent writers and local edits, unsupported capability refusal, and CLI/SDK parity with real SDK calls and OS processes; Record migration fidelity and precise supported surfaces without whole-package parity claims"
 parent: pm-jira-backend-context
+comments[3]{created_at,author,text}:
+  "2026-12-06T16:32:50.991Z",codex-sol,The published SDK testing harness only selects trackers by pmRoot. The non-filesystem matrix remains blocked by unbraind/pm-cli#1826 and #1588; no SDK or backend substitute will be used. The filesystem cases use real SDK dispatch and durable receipts.
+  "2026-12-06T16:43:58.355Z",codex-sol,"The real public SDK harness now checks a filesystem import, a changed Jira revision, preservation of a local parent/status/body/tags edit, export readback and committed journal status. Native and migration conformance have no result and remain open."
+  "2026-12-06T16:50:55.375Z",codex-sol,"Linked filesystem harness and complete-read tests passed 77 tests. They cover CLI/SDK export parity, history and receipts, rejected partial/corrupt reads, and import/export after a local reference edit. Native non-filesystem remains blocked."
+files[2]{path,scope}:
+  test/complete-local-reads.test.ts,project
+  test/host-persistence.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  npm exec -- node --test --test-concurrency=2 test/host-persistence.test.ts test/complete-local-reads.test.ts,project,codex-sol,"2026-12-06T16:39:20.904Z",local_mutation,feat/jira-native-sdk-1206
 docs[1]{path,scope}:
   docs/backend-persistence.md,project
+github_number: 243
+github_url: "https://github.com/unbraind/pm-jira/issues/243"
 body: ""

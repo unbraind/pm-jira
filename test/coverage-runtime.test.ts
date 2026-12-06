@@ -61,8 +61,9 @@ function commitResult(
   };
 }
 
-const PM_BIN = process.platform === "win32" ? "pm.cmd" : "pm";
-const PM_SPAWN_OPTS = { encoding: "utf-8" as const, shell: process.platform === "win32" };
+// Use the pinned test CLI even when a linked-test runner rewrites PATH.
+const PM_BIN = path.resolve("node_modules/@unbrained/pm-cli/dist/cli.js");
+const PM_SPAWN_OPTS = { encoding: "utf-8" as const };
 
 function fakeIssue(key: string, summary: string, statusName = "To Do"): JiraIssue {
   return {
@@ -90,7 +91,7 @@ function issueJson(issue: JiraIssue): Record<string, unknown> {
 function freshTracker(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-jira-cov-"));
   try {
-    const init = spawnSync(PM_BIN, ["--path", root, "init", "test"], PM_SPAWN_OPTS);
+    const init = spawnSync(process.execPath, [PM_BIN, "--path", root, "init", "test"], PM_SPAWN_OPTS);
     assert.equal(init.status, 0, `pm init failed: ${init.error?.message ?? init.stderr}`);
     return root;
   } catch (err) {
@@ -100,7 +101,7 @@ function freshTracker(): string {
 }
 
 function itemCount(root: string): number {
-  const listed = spawnSync(PM_BIN, ["--path", root, "list", "--json"], PM_SPAWN_OPTS);
+  const listed = spawnSync(process.execPath, [PM_BIN, "--path", root, "list", "--json"], PM_SPAWN_OPTS);
   assert.equal(listed.status, 0, `pm list failed: ${listed.error?.message ?? listed.stderr}`);
   return JSON.parse(listed.stdout).items.length;
 }
@@ -335,25 +336,22 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
       );
       swapPmSdkImporter();
 
-      const res = (await runImport({ project: "PROJ" }, root, {
-        atomic: true,
-        issues: [fakeIssue("PROJ-2", "Two")],
+      const res = await importJiraAtomic(root, "project = PROJ", [{
+        issue: fakeIssue("PROJ-2", "Two"), item: issueToItem(fakeIssue("PROJ-2", "Two"), "https://example.invalid"),
+      }], {
         commitItemMutations: async () => commitResult({ results: { a: {} as never } }),
         normalizeItemId: (input, prefix) => `${prefix}${input}`,
-        readSettings: async () => {
-          throw new Error("unreadable settings");
-        },
-      })) as { imported: number };
-      assert.equal(res.imported, 1);
+        readSettings: async () => { throw new Error("unreadable settings"); },
+      });
+      assert.equal(res.created, 1);
 
-      const emptyPrefix = (await runImport({ project: "PROJ" }, root, {
-        atomic: true,
-        issues: [fakeIssue("PROJ-3", "Three")],
+      const issue = fakeIssue("PROJ-3", "Three");
+      const emptyPrefix = await importJiraAtomic(root, "project = PROJ", [{ issue, item: issueToItem(issue, "https://example.invalid") }], {
         commitItemMutations: async () => undefined as never,
         normalizeItemId: (input, prefix) => `${prefix}${input}`,
         readSettings: async () => ({}),
-      })) as { imported: number };
-      assert.equal(emptyPrefix.imported, 0);
+      });
+      assert.equal(emptyPrefix.created, 0);
 
       await assert.rejects(
         () =>
@@ -368,6 +366,35 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
           }),
         /commit-blew/,
       );
+    } finally {
+      swapPmSdkImporter();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the published minimum peer retains its explicitly weaker filesystem replay", async () => {
+    const floor = await import("pm-jira-sdk-floor-fixture/sdk");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "jira-floor-"));
+    const client = new floor.PmClient({ pmRoot: root, cwd: root, noExtensions: true });
+    const options = { project: "PROJ", host: "https://example.invalid" };
+    const issue = fakeIssue("PROJ-71", "Minimum peer");
+    try {
+      await client.init("floor");
+      // This is the actual published SDK at the peer floor, not a feature double.
+      swapPmSdkImporter(async () => floor);
+      const first = await runImport(options, root, { atomic: true, issues: [issue] });
+      const replay = await runImport(options, root, { atomic: true, issues: [issue] });
+      assert.ok("imported" in first && "imported" in replay);
+      assert.equal(first.imported, 1);
+      assert.equal(replay.imported, 0);
+      assert.equal(replay.transactionId, first.transactionId);
+      const foreign = fakeIssue("PROJ-72", "Existing local item");
+      await client.create({ title: "Existing local item", description: issueToItem(foreign, options.host).description });
+      const skipped = await runImport(options, root, { atomic: true, issues: [foreign] });
+      assert.ok("imported" in skipped);
+      assert.equal(skipped.imported, 0);
+      assert.equal(skipped.transactionId, undefined);
+      assert.equal((await floor.listAllComplete({ includeBody: true }, { pmRoot: root, noExtensions: true })).items.length, 2);
     } finally {
       swapPmSdkImporter();
       fs.rmSync(root, { recursive: true, force: true });
@@ -1012,13 +1039,15 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
       const root = freshTracker();
       try {
         await withEnv({ JIRA_BASE_URL: "https://seam.atlassian.net" }, async () => {
-          await runImport({ project: "PROJ" }, root, {
-            atomic: true,
-            issues: [fakeIssue("PROJ-1", "Only")],
-            commitItemMutations: async () => commitResult({ results: { a: {} as never }, recovered: true }),
-            normalizeItemId: (input, prefix) => `${prefix}${input}`,
-            readSettings: async () => ({ id_prefix: "test-" }),
-          });
+          const { commitItemMutations, WorkspaceTransactionInterruptedError } = await import("@unbrained/pm-cli/sdk");
+          const issues = [fakeIssue("PROJ-1", "First"), fakeIssue("PROJ-2", "Second")];
+          await assert.rejects(runImport({ project: "PROJ" }, root, {
+            atomic: true, issues,
+            commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(event) {
+              if (event.transition === "step_applied") throw new WorkspaceTransactionInterruptedError("fixture boundary");
+            } }),
+          }), /fixture boundary/);
+          await runImport({ project: "PROJ" }, root, { atomic: true, issues });
         });
         assert.ok(errors.some((line) => /recovered 1 item\)/.test(line)));
       } finally {

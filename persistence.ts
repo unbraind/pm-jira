@@ -1,8 +1,11 @@
 /** Filesystem persistence binding for the currently supported public PM SDK. */
-import { resolve } from "node:path";
-import type { CommitItemMutationsOptions, CommitItemMutationsResult } from "@unbrained/pm-cli/sdk";
+import { isAbsolute, resolve } from "node:path";
+import type { CommitItemMutationsOptions, CommitItemMutationsResult, PmClient } from "@unbrained/pm-cli/sdk";
 import type { ImportExportContext } from "@unbrained/pm-cli/sdk/authoring";
 import { importPmSdk, type PmSdkModule } from "./sdk-importer.ts";
+
+/** Only registered dispatch, never a public coordinates argument, may bind a host client. */
+const dispatchClients = new WeakMap<JiraPersistence, PmClient>();
 
 /** Coordinates on a standalone call. The SDK field conveys no workspace authority. */
 type JiraInvocation = Pick<ImportExportContext, "pm_root" | "sdk" | "global">;
@@ -42,6 +45,8 @@ export class JiraPersistence {
 
   /** Read all bodies and lifecycle states using the SDK completeness contract. */
   async readComplete() {
+    const host = dispatchClients.get(this);
+    if (host) return host.listAllComplete({ includeBody: true });
     const sdk = await importPmSdk();
     return sdk.listAllComplete({ includeBody: true }, {
       pmRoot: this.pmRoot, cwd: this.pmRoot, noExtensions: true,
@@ -56,18 +61,61 @@ export class JiraPersistence {
 
   /** Create through the SDK with the same extension behavior as ordinary imports. */
   async create(options: Parameters<PmSdkModule["create"]>[0]) {
+    const host = dispatchClients.get(this);
+    if (host) return host.create(options);
     const { PmClient } = await importPmSdk();
     return new PmClient({ pmRoot: this.pmRoot, cwd: this.pmRoot, author: this.invocationAuthor }).create(options);
   }
 
-  /** Commit through the resolved SDK coordinator without a per-call root override. */
+  /** Older filesystem peers lack the public journal or revision reader. */
+  async supportsReconciliation(): Promise<boolean> {
+    const host = dispatchClients.get(this);
+    if (host?.itemTransactions && typeof host.readItemRevision === "function") return true;
+    const sdk = await importPmSdk();
+    return typeof sdk.readWorkspaceTransaction === "function" && typeof sdk.readItemRevision === "function";
+  }
+
+  /** Read the validated journal through the same authority that owns this binding. */
+  async transaction(transactionId: string) {
+    const host = dispatchClients.get(this);
+    if (host?.itemTransactions) return (await host.itemTransactions.status(transactionId))?.journal;
+    return (await importPmSdk()).readWorkspaceTransaction(this.pmRoot, transactionId);
+  }
+
+  /** Read a full authoritative item hash without deriving it from list projections. */
+  async revision(id: string) {
+    const host = dispatchClients.get(this);
+    if (host?.readItemRevision) return (await host.readItemRevision(id)).item_hash;
+    return (await (await importPmSdk()).readItemRevision(id, { pmRoot: this.pmRoot, cwd: this.pmRoot })).item_hash;
+  }
+
+  /** Run an explicitly selected filesystem coordinator with our pinned root. */
   commit(options: Omit<CommitItemMutationsOptions, "pmRoot">,
     coordinator: (options: CommitItemMutationsOptions) => Promise<CommitItemMutationsResult>) {
     return coordinator({ ...options, pmRoot: this.pmRoot });
+  }
+
+  /** Prefer the host coordinator, falling back only to the compatible filesystem SDK. */
+  async commitWithHost(options: Omit<CommitItemMutationsOptions, "pmRoot">,
+    coordinator: () => Promise<(options: CommitItemMutationsOptions) => Promise<CommitItemMutationsResult>>,
+    override?: (options: CommitItemMutationsOptions) => Promise<CommitItemMutationsResult>) {
+    const host = dispatchClients.get(this);
+    if (!override && host?.commitItemMutations) {
+      const { author: _author, ...batch } = options;
+      return host.commitItemMutations(batch);
+    }
+    return this.commit(options, override ?? await coordinator());
   }
 }
 
 /** Reuse a binding or synchronously pin a path at the public operation boundary. */
 export function bindJiraPersistence(target: JiraPersistenceTarget): JiraPersistence {
   return target instanceof JiraPersistence ? target : new JiraPersistence(target);
+}
+
+/** Attach the trusted dispatcher client without accepting it on standalone coordinates. */
+export function bindJiraHostInvocation(ctx: JiraInvocation): JiraPersistence {
+  const binding = bindJiraPersistence(ctx);
+  if (ctx.sdk?.client && isAbsolute(ctx.pm_root)) dispatchClients.set(binding, ctx.sdk.client);
+  return binding;
 }

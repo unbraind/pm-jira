@@ -65,7 +65,7 @@ for (const atomic of [false, true]) test(`imports keep reads, settings and write
 
 test("public bindings pin reads, settings, creates and journals despite caller-supplied clients", async t => {
   for (const module of [persistenceSource, persistencePackage]) {
-    assert.deepEqual(Object.keys(module).sort(), ["JiraPersistence", "bindJiraPersistence"]);
+    assert.deepEqual(Object.keys(module).sort(), ["JiraPersistence", "bindJiraHostInvocation", "bindJiraPersistence"]);
   }
   const root = await trackers();
   t.after(() => rm(root, { recursive: true, force: true }));

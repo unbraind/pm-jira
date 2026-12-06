@@ -113,7 +113,7 @@ test("seed 0x4a495241: seeded operation sequences compare SDK readback with a se
     components: [{ name: "legacy" }], fixVersions: [{ name: "old" }], customfield_10020: [{ name: "old" }],
     assignee: { displayName: "Fixture", emailAddress: "fixture@example.invalid" }, attachment: [{}], comment: { total: 1 },
   } }));
-  let posts = 0; let refusedReplays = 0;
+  let posts = 0;
   for (let sequence = 0; sequence < testDepth(500); sequence++) {
     const index = rand() % nativeIds.length; const id = nativeIds[index]!;
     // Each sequence has an edit, older-input replay, export and guarded create preview.
@@ -152,15 +152,8 @@ test("seed 0x4a495241: seeded operation sequences compare SDK readback with a se
     }
     assert.equal(captureAdfEvidence({ ...evidenceInput, source: { ...evidenceInput.source, revision: `native-${sequence + 1}` }, approval: { revision: evidence.packet.source.revision, digest: evidence.packet.source.digest } }).kind, "refused");
     const path = paths[rand() % paths.length]!; const atomic = Boolean(rand() % 2);
-    try {
-      const imported = await importing(path, [originals[index]!], atomic) as { imported: number };
-      assert.equal(imported.imported, 0, `sequence ${sequence}: replay preserves local revisions`);
-    } catch (error) {
-      // Existing atomic imports key a journal by issue keys. Different older
-      // content must refuse rather than replay that frozen plan or mutate data.
-      assert.ok(atomic);
-      assert.match(String(error), /journal does not match the supplied plan/); refusedReplays++;
-    }
+    const imported = await importing(path, [originals[index]!], atomic) as { imported: number };
+    assert.equal(imported.imported, 0, `sequence ${sequence}: replay preserves local revisions`);
     const items = await readPmItems(roots[0]!);
     const plan = buildExportPlan(items, "https://example.invalid", { projectKey: "DEMO", richMapping: Boolean(rand() % 2) });
     assert.equal(plan.entries.length, 13);
@@ -176,7 +169,6 @@ test("seed 0x4a495241: seeded operation sequences compare SDK readback with a se
     assert.deepEqual(await state(roots[0]!), await state(roots[1]!), `sequence ${sequence}: SDK reference model`);
   }
   assert.equal(posts, 0);
-  t.diagnostic(`${testDepth(500)} sequences, ${testDepth(500) * 4} native operations plus ${testDepth(500) * 4} evidence operations, ${refusedReplays} safely refused older atomic replays`);
-  assert.ok(refusedReplays > 0);
+  t.diagnostic(`${testDepth(500)} sequences, ${testDepth(500) * 4} native operations plus ${testDepth(500) * 4} evidence operations`);
   assert.equal(visited.size, 8, "all import/sync entrypoints and atomic selections were exercised");
 });

@@ -34,7 +34,6 @@ import type {
   PreflightOverrideContext,
 } from "@unbrained/pm-cli/sdk/authoring";
 import https from "node:https";
-import { isAbsolute } from "node:path";
 import { URL } from "node:url";
 import { createHash } from "node:crypto";
 
@@ -43,11 +42,10 @@ import type {
   BulkItemMutation,
   CommitItemMutationsOptions,
   CommitItemMutationsResult,
-  PmClient,
 } from "@unbrained/pm-cli/sdk";
 import { parseJiraOptions } from "./option-boundary.ts";
 import { importPmSdk, type PmSdkModule } from "./sdk-importer.ts";
-import { bindJiraPersistence, type JiraPersistenceTarget, type JiraPersistence } from "./persistence.ts";
+import { bindJiraHostInvocation, bindJiraPersistence, type JiraPersistenceTarget, type JiraPersistence } from "./persistence.ts";
 export { bindJiraPersistence, JiraPersistence } from "./persistence.ts";
 export type { JiraPersistenceTarget } from "./persistence.ts";
 import { compileJiraCreate } from "./create-preview.ts";
@@ -1550,21 +1548,10 @@ export function issueToItem(
   };
 }
 
-const dispatchClients = new WeakMap<JiraPersistence, PmClient>();
-
-/** Reuse a client only inside a registered handler with an absolute tracker root. */
-function bindJiraHostInvocation(ctx: Pick<ImportExportContext, "pm_root" | "global" | "sdk">): JiraPersistence {
-  const binding = bindJiraPersistence(ctx);
-  const client = ctx.sdk?.client;
-  if (client && isAbsolute(ctx.pm_root)) dispatchClients.set(binding, client);
-  return binding;
-}
-
 /** Create one ordinary import in process; preserve per-item failure and partial-success reporting. */
 async function createPmItem(persistence: JiraPersistence, item: IssueToItem): Promise<boolean> {
   try {
-    const writer = dispatchClients.get(persistence) ?? persistence;
-    await writer.create({
+    await persistence.create({
       title: item.title,
       status: item.status,
       type: item.type,
@@ -1808,8 +1795,6 @@ export async function importJiraAtomic(
   const persistence = bindJiraPersistence(pmRoot);
   const issueKeys = filtered.map(({ issue }) => issue.key);
   const transactionId = opts.atomicTransactionId ?? deriveAtomicTransactionId(jql, issueKeys);
-  const client = dispatchClients.get(persistence);
-  let commit = opts.commitItemMutations ? undefined : client?.commitItemMutations?.bind(client);
   const author = opts.atomicAuthor ?? persistence.invocationAuthor ?? "pm-jira";
   try {
     if (filtered.length === 0) throw new TypeError("Atomic Jira import requires at least one create.");
@@ -1818,12 +1803,6 @@ export async function importJiraAtomic(
     throw createCommandError(`Atomic Jira import validation failed: ${String(error)}`, EXIT_CODE.USAGE);
   }
 
-  // The host client runs batches inside the invocation's schema and author
-  // context. Older hosts and direct coordinator overrides use the root API.
-  if (!commit) {
-    const coordinator = opts.commitItemMutations ?? await resolveCommitItemMutations();
-    commit = batch => persistence.commit({ ...batch, author }, coordinator);
-  }
   // The complete local read already loaded the SDK in this process and refused
   // a missing one with a recovery hint before any writes, so the id helpers
   // reuse that module instead of re-mapping an import failure here.
@@ -1854,13 +1833,24 @@ export async function importJiraAtomic(
     buildAtomicCreateMutation(item, issue.key, transactionId, idPrefix, normalizeItemId),
   );
 
+  const result = await commitAtomicCreates(persistence, transactionId, author, mutations, opts.commitItemMutations);
+  return { created: Object.keys(result?.results ?? {}).length, recovered: Boolean(result?.recovered), transactionId };
+}
+
+/** Submit an exact ordered plan and distinguish interruption from uncertain compensation. */
+async function commitAtomicCreates(
+  persistence: JiraPersistence,
+  transactionId: string,
+  author: string,
+  mutations: BulkItemMutation[],
+  override?: CommitItemMutations,
+  onTransition?: CommitItemMutationsOptions["onTransition"],
+): Promise<CommitItemMutationsResult> {
   let result: CommitItemMutationsResult;
   try {
-    result = await commit({
-      transactionId,
-      mutations,
-      createCompensation: "delete",
-    });
+    result = await persistence.commitWithHost({
+      transactionId, author, mutations, createCompensation: "delete", onTransition,
+    }, resolveCommitItemMutations, override);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     const outcome = err instanceof WorkspaceTransactionInterruptedError
@@ -1872,10 +1862,7 @@ export async function importJiraAtomic(
     );
   }
 
-  // Defensive: the SDK contract guarantees results/recovered on success, but a
-  // mock/test seam could return a partial shape — coalesce rather than throw.
-  const created = Object.keys(result?.results ?? {}).length;
-  return { created, recovered: Boolean(result?.recovered), transactionId };
+  return result;
 }
 
 // Shared import core for `pm jira sync` and `pm jira import`, including
@@ -1965,9 +1952,9 @@ export interface ImportRunOptions {
   atomicTransactionId?: string;
   /** Test seam: inject the commit coordinator (skips SDK resolution). */
   commitItemMutations?: CommitItemMutations;
-  /** Test seam: inject readSettings (skips SDK resolution). */
+  /** Test seam for the low-level importJiraAtomic settings read. */
   readSettings?: (pmRoot: string) => Promise<{ id_prefix?: string }>;
-  /** Test seam: inject normalizeItemId (skips SDK resolution). */
+  /** Test seam for low-level importJiraAtomic ID normalization. */
   normalizeItemId?: (input: string, prefix: string) => string;
   /**
    * Test seam: a pre-fetched issue set. When set, the live Jira fetch (and
@@ -2144,39 +2131,14 @@ async function runImportWithEnv(
     console.error(`Filtered to ${filtered.length} issues with pm status "${statusFilter.pmStatus}"`);
   }
 
-  const existing = await existingJiraUrls(persistence);
-  let pending = filtered.filter(({ item }) => !existing.has(item.jiraUrl));
-  let transactionId: string | undefined;
-  if (atomic && filtered.length > 0) {
-    const originalTransactionId = deriveAtomicTransactionId(jql, filtered.map(({ issue }) => issue.key));
-    transactionId = originalTransactionId;
-    const sdk = await importPmSdk();
-    const settings = await persistence.readSettings();
-    // Retain this transaction's own applied steps so the SDK can recover its
-    // original plan after interruption. Other imported identities stay skipped.
-    pending = filtered.filter(({ issue, item }) => {
-      const ownId = buildAtomicCreateMutation(item, issue.key, originalTransactionId, settings.id_prefix, sdk.normalizeItemId).id;
-      return !existing.has(item.jiraUrl) || existing.get(item.jiraUrl)!.has(ownId);
-    });
-  }
+  const local = indexJiraItems(await readPmItems(persistence));
   let created = 0;
   let atomicTransactionId: string | undefined;
-  if (atomic && pending.length > 0) {
-    // --atomic: commit ALL creates in one crash-recoverable transaction via
-    // the official commitItemMutations SDK helper, requesting delete
-    // compensation on ordinary failure; an interrupted
-    // run resumes on re-invocation. The dry-run path returns earlier above, so
-    // no transaction is committed for a dry-run or an empty result set.
-    const atomicResult = await importJiraAtomic(persistence, jql, pending, { ...opts, atomicTransactionId: transactionId });
-    created = Math.max(0, atomicResult.created - pending.filter(({ item }) => existing.has(item.jiraUrl)).length);
-    atomicTransactionId = atomicResult.transactionId;
-    if (atomicResult.recovered) {
-      console.error(
-        `Atomic import resumed transaction ${atomicResult.transactionId} from a prior interrupted run (recovered ${created} item${created === 1 ? "" : "s"}).`
-      );
-    }
+  if (atomic && filtered.length > 0) {
+    ({ created, transactionId: atomicTransactionId } = await reconcileAtomicImport(persistence, jql, filtered, local, opts));
   } else {
-    for (const { issue, item } of pending) {
+    for (const { issue, item } of filtered) {
+      if (local.urls.has(item.jiraUrl)) continue;
       if (await createPmItem(persistence, item)) created++;
       else console.error(`Failed to create item for ${issue.key}`);
     }
@@ -2281,36 +2243,164 @@ export async function certifyPmItems(candidate: unknown): Promise<PmItem[]> {
 export async function readPmItems(pmRoot: JiraPersistenceTarget): Promise<PmItem[]> {
   let candidate: unknown;
   try {
-    const binding = bindJiraPersistence(pmRoot);
-    const client = dispatchClients.get(binding);
-    candidate = client ? await client.listAllComplete({ includeBody: true }) : await binding.readComplete();
+    candidate = await bindJiraPersistence(pmRoot).readComplete();
   } catch (error) {
     throw createCommandError(`Cannot read complete local items: ${String(error)} ${COMPLETE_READ_RECOVERY}`);
   }
   return certifyPmItems(candidate);
 }
 
-/**
- * Index upstream browse URLs across every local lifecycle state. URLs include
- * the Jira host, so equal keys on different Jira instances remain distinct.
- *
- * @param pmRoot - Tracker whose complete corpus must be certified first.
- * @returns Existing Jira identities and their IDs, including recoverable atomic steps.
- */
-async function existingJiraUrls(pmRoot: JiraPersistenceTarget): Promise<Map<string, Set<string>>> {
-  const items = await readPmItems(pmRoot);
-  const urls = new Map<string, Set<string>>();
+/** Index every certified local ID and validated upstream identity, including terminal items. */
+function indexJiraItems(items: readonly PmItem[]) {
+  const ids = new Map<string, string | undefined>();
+  const urls = new Set<string>();
   for (const item of items) {
     const url = item.jira_url === undefined
       ? extractJiraKey(item.description)?.url ?? extractJiraKey(item.body)?.url
       : checkedJiraUrl(item.jira_url);
-    if (url) {
-      const ids = urls.get(url) ?? new Set<string>();
-      ids.add(item.id!);
-      urls.set(url, ids);
+    const id = item.id!;
+    ids.set(id, url);
+    if (url) urls.add(url);
+  }
+  return { ids, urls };
+}
+
+/** Index the SDK's durable create results by target, using the journal's exact step IDs. */
+function recordedCreateSteps(journal: Awaited<ReturnType<JiraPersistence["transaction"]>>) {
+  const result = new Map<string, string>();
+  for (const [step, outcome] of Object.entries(journal?.results ?? {})) {
+    if (outcome && typeof outcome === "object" && !Array.isArray(outcome) && outcome.op === "create" && typeof outcome.id === "string") {
+      result.set(outcome.id, step);
     }
   }
-  return urls;
+  return result;
+}
+
+/** Read-only refusal: do not advertise SDK rollback for a plan that was never submitted. */
+function atomicConflict(transactionId: string, reason: string): never {
+  throw createCommandError(`Atomic Jira import refused transaction ${transactionId}: ${reason}`, EXIT_CODE.GENERIC_FAILURE);
+}
+
+/**
+ * Reuse an interrupted SDK plan only at its original identity. Committed
+ * journals are receipts, not an instruction to apply stale Jira payloads.
+ */
+async function reconcileAtomicImport(
+  persistence: JiraPersistence,
+  jql: string,
+  filtered: readonly { issue: JiraIssue; item: IssueToItem }[],
+  local: ReturnType<typeof indexJiraItems>,
+  opts: ImportRunOptions,
+): Promise<{ created: number; transactionId?: string }> {
+  const { normalizeItemId } = await importPmSdk();
+  const { id_prefix: prefix } = await persistence.readSettings();
+  let transactionId = deriveAtomicTransactionId(jql, filtered.map(({ issue }) => issue.key));
+  if (!await persistence.supportsReconciliation()) {
+    // Preserve the advertised filesystem peer floor, without representing
+    // this older coordinator's plan validation as target-revision checking.
+    const pending = filtered.filter(({ issue, item }) => {
+      const own = buildAtomicCreateMutation(item, issue.key, transactionId, prefix, normalizeItemId).id;
+      return !local.urls.has(item.jiraUrl) || local.ids.get(own) === item.jiraUrl;
+    });
+    if (!pending.length) return { created: 0 };
+    console.error("Atomic Jira reconciliation is unavailable on this SDK. Using legacy filesystem replay and its plan-mismatch guard.");
+    const result = await importJiraAtomic(persistence, jql, pending, { ...opts, atomicTransactionId: transactionId });
+    return { created: Math.max(0, result.created - pending.filter(({ item }) => local.urls.has(item.jiraUrl)).length), transactionId };
+  }
+  let candidates = filtered;
+  let settledTransactionId: string | undefined;
+  for (;;) {
+    const journal = await persistence.transaction(transactionId);
+    const mutations = candidates.map(({ issue, item }) =>
+      buildAtomicCreateMutation(item, issue.key, transactionId, prefix, normalizeItemId));
+    const recorded = recordedCreateSteps(journal);
+    if (journal?.status === "committed") {
+      // No replays of a completed plan. Keep local edits, including removed
+      // Jira markers, and do not resurrect an owned target deleted locally.
+      const admitted = new Set(journal.startedStepIds);
+      candidates = candidates.filter(({ item }, index) => {
+        const id = mutations[index]!.id;
+        const url = local.ids.get(id);
+        if (!admitted.has(recorded.get(id)!)) return !local.urls.has(item.jiraUrl);
+        if (url !== undefined && url !== item.jiraUrl) return true;
+        settledTransactionId = transactionId;
+        return false;
+      });
+      if (!candidates.length) return { created: 0, transactionId: settledTransactionId };
+      // The former scope can include the same keys from a different Jira site.
+      // Keep that receipt immutable and use a stable, separately recoverable slot.
+      transactionId = deriveAtomicTransactionId(transactionId, ["next"]);
+      continue;
+    }
+
+    const active = journal?.status === "applying" || journal?.status === "compensating";
+    const pending = candidates.flatMap((entry, index) => {
+      const mutation = mutations[index]!;
+      const { id } = mutation;
+      const url = entry.item.jiraUrl;
+      const present = local.ids.has(id);
+      if (active && recorded.has(id) && (!present || local.ids.get(id) !== url)) {
+        atomicConflict(transactionId, "a recorded target is missing or its Jira identity changed. Inspect the SDK journal.");
+      }
+      if ((!active || !present) && local.urls.has(url)) return [];
+      if (present && (!active || local.ids.get(id) !== url)) {
+        atomicConflict(transactionId, "a planned item ID is occupied by a different local record.");
+      }
+      return [{ entry, mutation, id, present }];
+    });
+    if (pending.length === 0) {
+      if (active) atomicConflict(transactionId, "no eligible targets remain for the interrupted plan. Inspect the SDK journal.");
+      return { created: 0, transactionId: settledTransactionId };
+    }
+    const revisions = new Map<string, string>();
+    for (const [index, target] of pending.entries()) {
+      if (!target.present) continue;
+      const step = journal?.stepIds[index];
+      if (!step || !journal?.startedStepIds.includes(step)
+        || (journal.completedStepIds.includes(step) && recorded.get(target.id) !== step)) {
+        atomicConflict(transactionId, "a local record occupies a target the interrupted plan never started.");
+      }
+      // A started but not yet recorded step may have crossed the write
+      // boundary. The SDK still validates the original ordered plan.
+      revisions.set(target.id, await persistence.revision(target.id));
+    }
+    const author = opts.atomicAuthor ?? persistence.invocationAuthor ?? "pm-jira";
+    try {
+      validateWorkspaceTransactionIdentity({ pmRoot: persistence.pmRoot, transactionId, author });
+    } catch (error) {
+      throw createCommandError(`Atomic Jira import validation failed: ${String(error)}`, EXIT_CODE.USAGE);
+    }
+    const advanced = new Set<string>();
+    const result = await commitAtomicCreates(persistence, transactionId, author, pending.map(({ mutation }) => mutation),
+      opts.commitItemMutations, event => {
+        if (event.transition === "step_recorded" && event.stepId) advanced.add(event.stepId);
+      });
+    const committed = await persistence.transaction(transactionId);
+    if (committed?.status !== "committed") {
+      atomicConflict(transactionId, "the SDK commit acknowledgement has no committed journal receipt.");
+    }
+    const acknowledged = recordedCreateSteps(committed);
+    const started = new Set(committed.startedStepIds);
+    const after = indexJiraItems(await readPmItems(persistence));
+    for (const { id, entry } of pending) {
+      const revision = revisions.get(id);
+      const step = acknowledged.get(id);
+      if (!step || !started.has(step) || after.ids.get(id) !== entry.item.jiraUrl ||
+        (revision !== undefined && await persistence.revision(id) !== revision)) {
+        throw createCommandError(`Atomic Jira import transaction ${transactionId} committed, but target readback changed. Inspect current items and the SDK journal.`, EXIT_CODE.GENERIC_FAILURE);
+      }
+    }
+    const created = pending.filter(({ id }) => !revisions.has(id) && advanced.has(acknowledged.get(id)!)).length;
+    if (result.recovered && created > 0) {
+      console.error(`Atomic import resumed transaction ${transactionId} from a prior interrupted run (recovered ${created} item${created === 1 ? "" : "s"}).`);
+    }
+    return { created, transactionId };
+  }
+}
+
+/** Collect the upstream identities already represented on the bound tracker. */
+async function existingJiraUrls(pmRoot: JiraPersistenceTarget): Promise<Set<string>> {
+  return indexJiraItems(await readPmItems(pmRoot)).urls;
 }
 
 /** Jira issue fields emitted after the local corpus has passed certification. */
@@ -2854,7 +2944,7 @@ export default defineExtension({
         if (existing.has(item.jiraUrl)) continue;
         if (await createPmItem(persistence, item)) {
           created++;
-          existing.set(item.jiraUrl, new Set());
+          existing.add(item.jiraUrl);
         }
       }
       console.error(`[jira-sync] Done. Imported ${created} issues.`);
