@@ -28,6 +28,7 @@
 import https from "node:https";
 import { URL } from "node:url";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { parseJiraOptions } from "./option-boundary.js";
 import { importPmSdk } from "./sdk-importer.js";
 import { bindJiraHostInvocation, bindJiraPersistence } from "./persistence.js";
@@ -1735,6 +1736,127 @@ function recordedCreateSteps(journal) {
 function atomicConflict(transactionId, reason) {
     throw createCommandError(`Atomic Jira import refused transaction ${transactionId}: ${reason}`, EXIT_CODE.GENERIC_FAILURE);
 }
+/** Recognize only successors fenced by this adapter, not arbitrary retired transactions. */
+const JIRA_COMPENSATION_RETRY = "Jira import retry after create compensation";
+/** Send new plans in stable key order, independent of fetch order and locale. */
+function orderedAtomicIssues(issues) {
+    return [...issues].sort((a, b) => a.issue.key < b.issue.key ? -1 : Number(a.issue.key > b.issue.key));
+}
+/**
+ * Treat the public status receipt's retained plan as data, not write input.
+ * Project the ordered SDK items back onto the freshly mapped request. Refuse
+ * unrecognized or missing plans and never bypass SDK coordinator validation.
+ */
+function exactRetryTargets(transactionId, journal, targets, local) {
+    const saved = journal.recoveryData;
+    if (!saved || typeof saved !== "object" || Array.isArray(saved) || saved.kind !== "item-mutations-v1"
+        || saved.createCompensation !== "delete" || !Array.isArray(saved.mutations)
+        || saved.mutations.length !== journal.stepIds.length) {
+        atomicConflict(transactionId, "cannot certify the retained ordered SDK plan.");
+    }
+    const remaining = new Map(targets.map(target => [target.id, target]));
+    const ordered = saved.mutations.map(mutation => {
+        const id = mutation && typeof mutation === "object" && !Array.isArray(mutation) ? mutation.id : undefined;
+        const target = typeof id === "string" ? remaining.get(id) : undefined;
+        if (!target || !isDeepStrictEqual(mutation, target.mutation)) {
+            atomicConflict(transactionId, "the journal does not match the supplied plan.");
+        }
+        remaining.delete(target.id);
+        return target;
+    });
+    if ([...remaining.values()].some(({ entry }) => !local.urls.has(entry.item.jiraUrl))) {
+        atomicConflict(transactionId, "the journal does not match the supplied plan.");
+    }
+    return ordered;
+}
+/**
+ * Decide the next action from one SDK journal state. Only the returned ordered
+ * targets may reach the coordinator. Forward recovery protects retained
+ * revisions, whereas compensation must be allowed to replace its own creates.
+ */
+async function planAtomicRetry(persistence, transactionId, journal, targets, local) {
+    const phase = journal?.status;
+    const recorded = recordedCreateSteps(journal);
+    const started = new Set(journal?.startedStepIds);
+    if (phase === "committed") {
+        const next = [];
+        let ownsReceipt = false;
+        for (const target of targets) {
+            const url = target.entry.item.jiraUrl;
+            if (started.has(recorded.get(target.id))) {
+                // Current URLs suppress duplicates, but only verified creation
+                // provenance can assign a completed transaction to this Jira site.
+                const origin = extractJiraKey(await persistence.createdDescription(target.id))?.url;
+                if (!origin)
+                    atomicConflict(transactionId, "SDK history has no original Jira identity for a completed target.");
+                if (origin === url) {
+                    ownsReceipt = true;
+                    continue;
+                }
+            }
+            // Follow a possible successor receipt for this site even when it is
+            // already represented locally. The fresh-slot case suppresses writes.
+            next.push(target.entry);
+        }
+        return { kind: "settled", next, ownsReceipt };
+    }
+    const successor = deriveAtomicTransactionId(transactionId, ["compensated"]);
+    const retirement = journal?.abandonment;
+    if (retirement && (retirement.reason !== JIRA_COMPENSATION_RETRY || retirement.supersededBy !== successor)) {
+        atomicConflict(transactionId, "the SDK journal was abandoned or its retirement is pending.");
+    }
+    const retired = phase === "abandoned";
+    const rollback = phase === "compensating" || phase === "compensated" || retired;
+    const replay = phase === "applying" || rollback;
+    const pending = replay
+        ? exactRetryTargets(transactionId, journal, targets, local)
+        : targets.filter(({ entry }) => !local.urls.has(entry.item.jiraUrl));
+    const revisions = new Map();
+    for (const [index, target] of pending.entries()) {
+        const url = target.entry.item.jiraUrl;
+        const step = journal?.stepIds[index];
+        const present = local.ids.has(target.id);
+        if (!present) {
+            if (rollback) {
+                const [latest, preceding] = await persistence.lastItemEvents(target.id);
+                const marker = `bulk-item-transaction ${transactionId} ${step}`;
+                // An absent, never-written step may be retried. A retained deletion
+                // needs matching verified apply and compensate audit entries. The SDK
+                // still checks live ownership before deleting any existing item.
+                if (latest ? latest.op !== "delete" || latest.message !== `${marker} compensate`
+                    || preceding?.op !== "create" || !(preceding.message === `${marker} apply` || preceding.message?.startsWith(`${marker} apply | `))
+                    || preceding.after_hash !== latest.before_hash : recorded.has(target.id)) {
+                    atomicConflict(transactionId, "a missing target has no verified SDK compensation. Inspect the SDK journal and item history.");
+                }
+            }
+            else if (recorded.has(target.id)) {
+                atomicConflict(transactionId, "a recorded target is missing or its Jira identity changed. Inspect the SDK journal.");
+            }
+            if (replay && !retired && local.urls.has(url)) {
+                atomicConflict(transactionId, "no eligible targets remain for this step of the interrupted plan. Inspect the SDK journal.");
+            }
+            continue;
+        }
+        if (!replay || local.ids.get(target.id) !== url) {
+            atomicConflict(transactionId, recorded.has(target.id)
+                ? "a recorded target is missing or its Jira identity changed. Inspect the SDK journal."
+                : "a planned item ID is occupied by a different local record.");
+        }
+        if (!step || !started.has(step)) {
+            atomicConflict(transactionId, "a local record occupies a target the interrupted plan never started.");
+        }
+        if (journal?.completedStepIds.includes(step) && recorded.get(target.id) !== step) {
+            atomicConflict(transactionId, "a local target does not match its recorded step in the ordered plan.");
+        }
+        if (!rollback)
+            revisions.set(target.id, await persistence.revision(target.id));
+    }
+    if (retired)
+        return { kind: "successor", successor };
+    if (rollback)
+        return { kind: "retire", successor };
+    return { kind: "commit", pending, revisions };
+}
 /**
  * Reuse an interrupted SDK plan only at its original identity. Committed
  * journals are receipts, not an instruction to apply stale Jira payloads.
@@ -1756,81 +1878,30 @@ async function reconcileAtomicImport(persistence, jql, filtered, local, opts) {
         const result = await importJiraAtomic(persistence, jql, pending, { ...opts, atomicTransactionId: transactionId });
         return { created: Math.max(0, result.created - pending.filter(({ item }) => local.urls.has(item.jiraUrl)).length), transactionId };
     }
-    let candidates = filtered;
+    let candidates = orderedAtomicIssues(filtered);
     let settledTransactionId;
     for (;;) {
         const journal = await persistence.transaction(transactionId);
-        const mutations = candidates.map(({ issue, item }) => buildAtomicCreateMutation(item, issue.key, transactionId, prefix, normalizeItemId));
-        const recorded = recordedCreateSteps(journal);
-        if (journal?.status === "committed") {
-            // No replays of a completed plan. Keep local edits, including removed
-            // Jira markers, and do not resurrect an owned target deleted locally.
-            const admitted = new Set(journal.startedStepIds);
-            const next = [];
-            for (const [index, entry] of candidates.entries()) {
-                const { item } = entry;
-                const id = mutations[index].id;
-                if (!admitted.has(recorded.get(id))) {
-                    if (!local.urls.has(item.jiraUrl))
-                        next.push(entry);
-                    continue;
-                }
-                let url = local.ids.get(id);
-                if (url !== item.jiraUrl) {
-                    // A tombstone or repurposed item cannot tie this receipt to a Jira site.
-                    url = extractJiraKey(await persistence.createdDescription(id))?.url;
-                    if (!url)
-                        atomicConflict(transactionId, "SDK history has no original Jira identity for a completed target.");
-                }
-                if (url === item.jiraUrl)
-                    settledTransactionId = transactionId;
-                else
-                    next.push(entry);
-            }
-            candidates = next;
-            if (!candidates.length)
+        const targets = candidates.map(entry => {
+            const mutation = buildAtomicCreateMutation(entry.item, entry.issue.key, transactionId, prefix, normalizeItemId);
+            return { entry, mutation, id: mutation.id };
+        });
+        const plan = await planAtomicRetry(persistence, transactionId, journal, targets, local);
+        if (plan.kind === "settled") {
+            if (plan.ownsReceipt)
+                settledTransactionId = transactionId;
+            if (!plan.next.length)
                 return { created: 0, transactionId: settledTransactionId };
-            // The former scope can include the same keys from a different Jira site.
-            // Keep that receipt immutable and use a stable, separately recoverable slot.
+            candidates = plan.next;
             transactionId = deriveAtomicTransactionId(transactionId, ["next"]);
             continue;
         }
-        const active = journal?.status === "applying" || journal?.status === "compensating";
-        const pending = candidates.flatMap((entry, index) => {
-            const mutation = mutations[index];
-            const { id } = mutation;
-            const url = entry.item.jiraUrl;
-            const present = local.ids.has(id);
-            if (active && recorded.has(id) && (!present || local.ids.get(id) !== url)) {
-                atomicConflict(transactionId, "a recorded target is missing or its Jira identity changed. Inspect the SDK journal.");
-            }
-            if ((!active || !present) && local.urls.has(url))
-                return [];
-            if (present && (!active || local.ids.get(id) !== url)) {
-                atomicConflict(transactionId, "a planned item ID is occupied by a different local record.");
-            }
-            return [{ entry, mutation, id, present }];
-        });
-        if (pending.length === 0) {
-            if (active)
-                atomicConflict(transactionId, "no eligible targets remain for the interrupted plan. Inspect the SDK journal.");
+        if (plan.kind === "successor") {
+            transactionId = plan.successor;
+            continue;
+        }
+        if (plan.kind === "commit" && !plan.pending.length)
             return { created: 0, transactionId: settledTransactionId };
-        }
-        const revisions = new Map();
-        for (const [index, target] of pending.entries()) {
-            if (!target.present)
-                continue;
-            const step = journal?.stepIds[index];
-            if (!step || !journal?.startedStepIds.includes(step)) {
-                atomicConflict(transactionId, "a local record occupies a target the interrupted plan never started.");
-            }
-            if (journal.completedStepIds.includes(step) && recorded.get(target.id) !== step) {
-                atomicConflict(transactionId, "a local target does not match its recorded step in the ordered plan.");
-            }
-            // A started but not yet recorded step may have crossed the write
-            // boundary. The SDK still validates the original ordered plan.
-            revisions.set(target.id, await persistence.revision(target.id));
-        }
         const author = opts.atomicAuthor ?? persistence.invocationAuthor ?? "pm-jira";
         try {
             validateWorkspaceTransactionIdentity({ pmRoot: persistence.pmRoot, transactionId, author });
@@ -1838,6 +1909,14 @@ async function reconcileAtomicImport(persistence, jql, filtered, local, opts) {
         catch (error) {
             throw createCommandError(`Atomic Jira import validation failed: ${String(error)}`, EXIT_CODE.USAGE);
         }
+        if (plan.kind === "retire") {
+            // The SDK reserves deleted IDs. Complete the old rollback under its
+            // writer lock, then re-plan with the durable, fresh SDK identity.
+            await persistence.supersedeTransaction(transactionId, plan.successor, author, JIRA_COMPENSATION_RETRY);
+            local = indexJiraItems(await readPmItems(persistence));
+            continue;
+        }
+        const { pending, revisions } = plan;
         const advanced = new Set();
         const result = await commitAtomicCreates(persistence, transactionId, author, pending.map(({ mutation }) => mutation), opts.commitItemMutations, event => {
             if (event.transition === "step_recorded" && event.stepId)

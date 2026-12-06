@@ -37,6 +37,10 @@ export declare class JiraPersistence {
     revision(id: string): Promise<string>;
     /** Read the original provenance description from a verified first item version. */
     createdDescription(id: string): Promise<string | undefined>;
+    /** Read the last two verified audit entries, including an item's retained tombstone. */
+    lastItemEvents(id: string): Promise<Pick<NonNullable<Awaited<ReturnType<PmSdkModule["runHistory"]>>["history"]>[number], "op" | "message" | "before_hash" | "after_hash">[]>;
+    /** Finish an interrupted rollback and persist the replacement identity through the SDK. */
+    supersedeTransaction(transactionId: string, supersededBy: string, author: string, reason: string): Promise<import("@unbrained/pm-cli/sdk").WorkspaceTransactionJournal>;
     /** Run an explicitly selected filesystem coordinator with our pinned root. */
     commit(options: Omit<CommitItemMutationsOptions, "pmRoot">, coordinator: (options: CommitItemMutationsOptions) => Promise<CommitItemMutationsResult>): Promise<CommitItemMutationsResult>;
     /** Prefer the host coordinator, falling back only to the compatible filesystem SDK. */

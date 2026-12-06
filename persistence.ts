@@ -98,6 +98,31 @@ export class JiraPersistence {
     return (await client.get(id, { at: "1", full: true })).item.description;
   }
 
+  /** Read the last two verified audit entries, including an item's retained tombstone. */
+  async lastItemEvents(id: string): Promise<Pick<NonNullable<Awaited<ReturnType<PmSdkModule["runHistory"]>>["history"]>[number], "op" | "message" | "before_hash" | "after_hash">[]> {
+    const host = dispatchClients.get(this);
+    const sdk = await importPmSdk();
+    const options = { verify: true, compact: false, order: "newest_first", limit: "2" } as const;
+    try {
+      const result = host
+        ? await host.run("history", { id, options }) as Awaited<ReturnType<PmSdkModule["runHistory"]>>
+        : await sdk.runHistory(id, options, { path: this.pmRoot });
+      if (!result.verification?.ok || !result.history?.length) throw new Error("Cannot verify the SDK item audit history.");
+      return result.history;
+    } catch (error) {
+      if (sdk.isPmCliExpectedError(error) && error.exitCode === sdk.EXIT_CODE.NOT_FOUND) return [];
+      throw error;
+    }
+  }
+
+  /** Finish an interrupted rollback and persist the replacement identity through the SDK. */
+  async supersedeTransaction(transactionId: string, supersededBy: string, author: string, reason: string) {
+    const host = dispatchClients.get(this);
+    if (host?.itemTransactions) return (await host.itemTransactions.supersede(transactionId, supersededBy, { reason })).journal;
+    const sdk = await importPmSdk();
+    return (await sdk.abandonItemTransaction({ pmRoot: this.pmRoot, transactionId, supersededBy, author, reason })).journal;
+  }
+
   /** Run an explicitly selected filesystem coordinator with our pinned root. */
   commit(options: Omit<CommitItemMutationsOptions, "pmRoot">,
     coordinator: (options: CommitItemMutationsOptions) => Promise<CommitItemMutationsResult>) {

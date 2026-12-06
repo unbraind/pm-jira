@@ -1,11 +1,13 @@
 /** Recovery diagnostics must describe observed outcomes, not presumed rollback. */
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { PmClient, commitItemMutations, readWorkspaceTransaction, normalizeItemId, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
+import { PmClient, commitItemMutations, commitWorkspaceTransaction, createExtensionCommandSdk, readWorkspaceTransaction, normalizeItemId, WorkspaceTransactionInterruptedError, type WorkspaceTransactionTransition } from "@unbrained/pm-cli/sdk";
 import { buildAtomicCreateMutation, buildJql, deriveAtomicTransactionId, importJiraAtomic, issueToItem, readPmItems, runImport, type JiraIssue } from "../index.ts";
+import { bindJiraHostInvocation } from "../persistence.ts";
 
 /** Use real SDK initialization without Git or a CLI subprocess. */
 async function tracker() {
@@ -76,7 +78,8 @@ test("interrupted plan rejects changed input and resumes without overwriting loc
   const before = (await client.get(local.id!, { full: true })).item;
   await assert.rejects(() => runImport(options, root, { atomic: true, issues: issues("Changed") }), error => {
     assert.ok(error instanceof Error);
-    assert.match(error.message, /rollback is not confirmed.*journal does not match the supplied plan/s);
+    assert.match(error.message, /journal does not match the supplied plan/);
+    assert.doesNotMatch(error.message, /rollback/);
     return true;
   });
   assert.equal((await readPmItems(root)).length, 1);
@@ -135,6 +138,26 @@ test("deleted targets settle only the original Jira site recorded in SDK history
   assert.ok("imported" in repeated);
   assert.equal(repeated.transactionId, imported.transactionId);
   assert.equal(repeated.imported, 0);
+});
+
+test("editing a Jira URL suppresses duplicates without reassigning the completed receipt", async t => {
+  const root = await tracker();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
+  const first = await runImport(options, root, { atomic: true, issues: issues() });
+  assert.ok("imported" in first && first.transactionId);
+  const other = { ...options, host: "https://second.invalid" };
+  for (const row of await readPmItems(root)) {
+    await client.update(row.id!, { description: row.description!.replace(options.host, other.host) });
+  }
+  const before = await readPmItems(root);
+  const retry = await runImport(other, root, { atomic: true, issues: issues() });
+  assert.ok("imported" in retry && retry.imported === 0);
+  assert.equal(retry.transactionId, undefined);
+  const original = await runImport(options, root, { atomic: true, issues: issues() });
+  assert.ok("imported" in original && original.imported === 0);
+  assert.equal(original.transactionId, first.transactionId);
+  assert.deepEqual(await readPmItems(root), before);
 });
 
 test("a completed receipt with no historical Jira provenance cannot settle a new import", async t => {
@@ -284,21 +307,194 @@ test("an SDK acknowledgement for a different transaction does not certify the re
 });
 
 
-test("retry does not submit started targets under another step's position", async t => {
+/** The SDK's observable boundaries, the durable phase at each stop, and retained item count. */
+const boundaries = [
+  ["prepared", "applying", 0],
+  ["step_applied", "applying", 1],
+  ["step_recorded", "applying", 1],
+  ["committing", "applying", 2],
+  ["committed", "committed", 2],
+  ["compensating", "compensating", 1],
+  ["step_compensating", "compensating", 1],
+  ["step_compensated", "compensating", 0],
+  ["compensated", "compensated", 0],
+] as const satisfies readonly [WorkspaceTransactionTransition, string, number][];
+
+for (const [boundary, phase, retained] of boundaries) {
+  for (const retry of ["same order", "reordered", "different batch"] as const) {
+    test(`journal matrix: ${boundary} / ${retry}`, async t => {
+      const root = await tracker();
+      t.after(() => rm(root, { recursive: true, force: true }));
+      // Standalone SDK seeding deliberately supports an order that before
+      // Jira's sorted submission could have been persisted by a legacy caller.
+      const selected = issues().reverse();
+      const tx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), selected.map(issue => issue.key));
+      let reached = false;
+      await assert.rejects(() => commitItemMutations({
+        pmRoot: root, author: "pm-jira", transactionId: tx, createCompensation: "delete",
+        mutations: selected.map(issue => buildAtomicCreateMutation(issueToItem(issue, options.host), issue.key, tx, "fixture-", normalizeItemId)),
+        onTransition(event) {
+          if (event.transition === boundary) {
+            reached = true;
+            throw new WorkspaceTransactionInterruptedError(`Crash boundary ${boundary}`);
+          }
+          if (phase.startsWith("compensat") && event.transition === "step_recorded") throw new Error("Transient failure");
+        },
+      }));
+      assert.ok(reached, `the real SDK emitted ${boundary}`);
+      const journal = await readWorkspaceTransaction(root, tx);
+      assert.equal(journal?.status, phase);
+      const before = await readPmItems(root);
+      assert.equal(before.length, retained);
+      const fetched = retry === "different batch" ? issues("Changed mapped payload")
+        : retry === "reordered" ? [...selected].reverse() : selected;
+      const host = new PmClient({ pmRoot: root, cwd: root, author: "pm-jira", noExtensions: true });
+      const binding = phase === "compensating" && retry === "same order"
+        ? bindJiraHostInvocation({ pm_root: root, global: { author: "pm-jira" }, sdk: createExtensionCommandSdk(root, host) })
+        : root;
+      const run = () => runImport(options, binding, { atomic: true, issues: fetched });
+      if (retry === "different batch" && phase !== "committed") {
+        await assert.rejects(run, /journal does not match the supplied plan/);
+        assert.deepEqual(await readWorkspaceTransaction(root, tx), journal);
+        assert.deepEqual(await readPmItems(root), before);
+      } else {
+        const result = await run();
+        assert.ok("imported" in result);
+        assert.ok(result.transactionId);
+        assert.equal(result.imported, phase.startsWith("compensat") ? 2 : 2 - retained);
+        if (phase.startsWith("compensat")) {
+          assert.notEqual(result.transactionId, tx);
+          const retired = await readWorkspaceTransaction(root, tx);
+          assert.equal(retired?.status, "abandoned");
+          assert.equal(retired?.abandonment?.supersededBy, result.transactionId);
+          const repeated = await run();
+          assert.ok("imported" in repeated && repeated.imported === 0);
+          assert.equal(repeated.transactionId, result.transactionId);
+        } else {
+          assert.equal(result.transactionId, tx);
+        }
+        assert.equal((await readWorkspaceTransaction(root, result.transactionId))?.status, "committed");
+        const rows = await readPmItems(root);
+        assert.equal(rows.length, 2);
+        if (!phase.startsWith("compensat")) {
+          for (const row of before) assert.deepEqual(rows.find(item => item.id === row.id), row);
+        }
+      }
+    });
+  }
+}
+
+test("recovery finishes SDK compensation after deletion but before its journal checkpoint", async t => {
+  const root = await tracker();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const extension = join(root, "extensions", "crash-fixture");
+  await mkdir(extension, { recursive: true });
+  await writeFile(join(extension, "manifest.json"), JSON.stringify({
+    name: "crash-fixture", version: "1.0.0", entry: "./index.mjs", capabilities: ["hooks"],
+  }));
+  await writeFile(join(extension, "index.mjs"), `
+    export default {activate(api) { api.hooks.onWrite(event => {
+      if (event.op === "delete") process.exit(73);
+    }); }};
+  `);
+  const selected = issues();
+  const tx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), selected.map(issue => issue.key));
+  const mutations = selected.map(issue => buildAtomicCreateMutation(issueToItem(issue, options.host), issue.key, tx, "fixture-", normalizeItemId));
+  const processCrash = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { commitItemMutations, runWithActiveExtensions } from "@unbrained/pm-cli/sdk";
+    const [pmRoot, transactionId, plan] = process.argv.slice(1);
+    await runWithActiveExtensions({path: pmRoot, cwd: pmRoot}, () => commitItemMutations({
+      pmRoot, transactionId, author: "pm-jira", mutations: JSON.parse(plan),
+      createCompensation: "delete", lockTtlSeconds: 1,
+      onTransition(event) {
+        if (event.transition === "step_recorded") throw new Error("Transient failure");
+      },
+    }));
+  `, root, tx, JSON.stringify(mutations)], { encoding: "utf8", timeout: 30000 });
+  assert.equal(processCrash.status, 73, processCrash.error?.message ?? processCrash.stderr);
+  const journal = await readWorkspaceTransaction(root, tx);
+  assert.equal(journal?.status, "compensating");
+  assert.equal(journal?.completedStepIds.length, 1, "the crash occurred before SDK journal cleanup");
+  assert.deepEqual(await readPmItems(root), [], "the SDK delete was already durable");
+  const result = await runImport(options, root, { atomic: true, issues: selected });
+  assert.ok("imported" in result);
+  assert.equal(result.imported, 2);
+  assert.ok(result.transactionId);
+  assert.notEqual(result.transactionId, tx);
+  const retired = await readWorkspaceTransaction(root, tx);
+  assert.equal(retired?.status, "abandoned");
+  assert.equal(retired?.abandonment?.supersededBy, result.transactionId);
+  assert.equal((await readWorkspaceTransaction(root, result.transactionId))?.status, "committed");
+});
+
+test("a later invocation can resume the durable successor without reviving old item IDs", async t => {
+  const root = await tracker();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await assert.rejects(() => runImport(options, root, { atomic: true, issues: issues(),
+    commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(event) {
+      if (event.transition === "step_recorded") throw new Error("Transient failure");
+    } }),
+  }), /Transient failure/);
+  const old = deriveAtomicTransactionId(buildJql({ project: "ONE" }), issues().map(issue => issue.key));
+  await assert.rejects(() => runImport(options, root, { atomic: true, issues: issues(),
+    commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(event) {
+      if (event.transition === "prepared") throw new WorkspaceTransactionInterruptedError("Successor prepared");
+    } }),
+  }), /Successor prepared/);
+  const retired = await readWorkspaceTransaction(root, old);
+  assert.equal(retired?.status, "abandoned");
+  const next = retired?.abandonment?.supersededBy;
+  assert.ok(next);
+  assert.equal((await readWorkspaceTransaction(root, next))?.status, "applying");
+  const changed = () => runImport(options, root, { atomic: true, issues: issues("Changed batch") });
+  await assert.rejects(changed, /journal does not match the supplied plan/);
+  const recovered = await runImport(options, root, { atomic: true, issues: issues().reverse() });
+  assert.ok("imported" in recovered);
+  assert.equal(recovered.imported, 2);
+  assert.equal(recovered.transactionId, next);
+  assert.equal((await readWorkspaceTransaction(root, next))?.status, "committed");
+});
+
+test("non-Jira active and retired journals do not authorize a retry", async t => {
   const root = await tracker();
   t.after(() => rm(root, { recursive: true, force: true }));
   const selected = issues();
-  let recorded = 0;
-  await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected,
-    commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(event) {
-      if (event.transition === "step_recorded" && ++recorded === 2) throw new WorkspaceTransactionInterruptedError("Position boundary");
+  const tx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), selected.map(issue => issue.key));
+  await assert.rejects(() => commitWorkspaceTransaction({ pmRoot: root, transactionId: tx, author: "local",
+    steps: [{ id: "foreign-step", inspect: async () => ({ state: "pending" }), apply: async () => undefined,
+      compensate: async () => {} }],
+    onTransition() { throw new WorkspaceTransactionInterruptedError("Foreign prepared"); },
+  }), /Foreign prepared/);
+  await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected }), /cannot certify the retained ordered SDK plan/);
+  assert.deepEqual(await readPmItems(root), []);
+  const owned = issues().slice(0, 1);
+  const ownedTx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), owned.map(issue => issue.key));
+  await assert.rejects(() => runImport(options, root, { atomic: true, issues: owned,
+    commitItemMutations: batch => commitItemMutations({ ...batch, onTransition() {
+      throw new WorkspaceTransactionInterruptedError("Prepared for manual retirement");
     } }),
-  }), /Position boundary/);
-  const before = await readPmItems(root);
-  await assert.rejects(() => runImport(options, root, { atomic: true, issues: [...selected].reverse() }), /target does not match its recorded step/);
-  assert.deepEqual(await readPmItems(root), before);
-  const resumed = await runImport(options, root, { atomic: true, issues: selected });
-  assert.ok("imported" in resumed && resumed.imported === 0);
+  }), /Prepared for manual retirement/);
+  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
+  await client.itemTransactions.abandon(ownedTx, { reason: "Manual retirement" });
+  await assert.rejects(() => runImport(options, root, { atomic: true, issues: owned }), /journal was abandoned/);
+  assert.deepEqual(await readPmItems(root), []);
+});
+
+test("ordinary deletions during compensation are not re-created on retry", async t => {
+  const root = await tracker();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
+  await assert.rejects(() => runImport(options, root, { atomic: true, issues: issues(),
+    commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(event) {
+      if (event.transition === "step_recorded") throw new Error("Transient failure");
+      if (event.transition === "step_compensating") throw new WorkspaceTransactionInterruptedError("Pre-delete boundary");
+    } }),
+  }));
+  const target = (await readPmItems(root))[0]!;
+  // Even the original actor's explicit deletion does not identify SDK compensation.
+  await client.delete(target.id!, { force: true, author: "pm-jira", message: "Local deletion" });
+  await assert.rejects(() => runImport(options, root, { atomic: true, issues: issues() }), /missing target has no verified SDK compensation/);
+  assert.deepEqual(await readPmItems(root), []);
 });
 
 test("post-commit readback does not count an occupant the coordinator adopted without starting a create", async t => {

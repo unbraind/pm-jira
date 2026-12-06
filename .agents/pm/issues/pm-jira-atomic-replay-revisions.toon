@@ -6,10 +6,10 @@ status: open
 priority: 1
 tags[1]: "gh:unbraind/pm-jira#244"
 created_at: "2026-10-25T23:23:20.390Z"
-updated_at: "2026-12-06T16:59:52.843Z"
+updated_at: "2026-12-06T18:07:13.724Z"
 author: codex-agent
 acceptance_criteria: Revalidate expected target revisions through SDK reads on every retry and recovery; Older-input replay never overwrites local edits or relationships and does not reuse mismatched journals; Seeded replay tests compare all native fields read back through the SDK
-comments[7]{created_at,author,text}:
+comments[10]{created_at,author,text}:
   "2026-12-06T16:32:52.683Z",codex-sol,"Main 6eec2fe still passes a key-only journal back to the SDK for changed mapped content. Plan: inspect the public journal receipt and current target revisions, avoid replaying completed plans for existing Jira identities, preserve original SDK plan validation for interrupted attempts, and check authoritative target readback after commit."
   "2026-12-06T16:43:42.085Z",codex-sol,"Revert proof on origin/main 6eec2fe: the five new targeted regressions failed (0 passed, 5 failed) against the same real SDK. They cover changed committed input, separate Jira sites, occupied future ID, unstarted transaction step, and an intervening local revision. The SDK still validates the original interrupted plan. The under-lock ownership gap is reproduced and tracked in unbraind/pm-cli#1827 and pm-jira-h213."
   "2026-12-06T16:50:57.892Z",codex-sol,"Focused SDK runs passed 14 atomic-outcome tests and 116 other affected tests, including the 50-sequence deterministic replay model. Build, source/test typechecks, docstring lint and diff whitespace checks passed. Exact-head CI is a separate gate."
@@ -17,6 +17,9 @@ comments[7]{created_at,author,text}:
   "2026-12-06T16:55:26.080Z",codex-sol,"Follow-up linked atomic outcome test passed 16 tests, including wrong ordered-step attribution and a real SDK adoption race. The comparison remains strict for receipt values, stored fields and every other diagnostic."
   "2026-12-06T16:58:50.801Z",codex-sol,"Exact head 91c3c0c passed both CI runtimes and CodeQL. Review found a real cross-site tombstone edge: the same query and keys could wrongly inherit a completed receipt from another site after local deletion. The test on the first pushed head fails with 0 imported instead of 2. The fix reconstructs version 1 through the public SDK and keeps same-site deletions settled without suppressing a new site."
   "2026-12-06T16:59:49.660Z",codex-sol,"Follow-up linked atomic and host tests passed 35 of 35. They prove historical site attribution after deletion, no resurrection on a same-site retry, separate success for another site, and refusal if the historical marker is missing. Build, source/test typechecks and docstring lint passed."
+  "2026-12-06T17:58:15.797Z",codex-sol,"Continuation on clean exact head 24c0a96: verified all three review findings. The SDK compensates before a fresh retry, binds ordered payloads in its journal, and retains verified deletion and original provenance history. Plan: one state decision for the submitted retry, a generated boundary-by-retry matrix, and baseline negative controls."
+  "2026-12-06T18:04:31.271Z",codex-sol,"Revert proof against pushed 24c0a96: 0/3 passed. Real process death after SDK delete still left a recorded target and refused before rollback recovery; the reordered recorded-step retry paired by current position and refused; site B received site A's transaction ID after a local URL edit. The SDK also reproduced a separate tombstone reservation error after delete compensation. Filed unbraind/pm-cli#1828 and #1829 and used a durable SDK-routed successor after finishing compensation."
+  "2026-12-06T18:07:08.463Z",codex-sol,"Continuation linked atomic and outcome suites passed 61 of 61. The real SDK matrix crosses all nine transition callbacks with same-order, reordered and changed-payload retries. A child process exits after the SDK delete write and before journal cleanup; recovery retires the old plan and commits a durable successor. Additional tests prove ordinary deletion refusal, successor recovery, and historical site ownership. Typechecks, docstring lint and diff whitespace passed."
 files[8]{path,scope}:
   index.ts,project
   persistence.ts,project
@@ -26,10 +29,11 @@ files[8]{path,scope}:
   test/coverage-runtime.test.ts,project
   test/create-preview-model.test.ts,project
   test/host-persistence.test.ts,project
-tests[3]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+tests[4]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   npm exec -- node --test --test-concurrency=2 test/atomic-outcome.test.ts test/atomic.test.ts test/create-preview-model.test.ts test/coverage-runtime.test.ts,project,codex-sol,"2026-12-06T16:39:16.113Z",local_mutation,feat/jira-native-sdk-1206
   npm exec -- node --test test/atomic-outcome.test.ts,project,codex-sol,"2026-12-06T16:54:55.722Z",local_mutation,feat/jira-native-sdk-1206
   npm exec -- node --test --test-concurrency=2 test/atomic-outcome.test.ts test/host-persistence.test.ts,project,codex-sol,"2026-12-06T16:58:52.898Z",local_mutation,feat/jira-native-sdk-1206
+  npm exec -- node --test --test-concurrency=2 test/atomic.test.ts test/atomic-outcome.test.ts,project,codex-sol,"2026-12-06T18:05:01.397Z",local_mutation,feat/jira-native-sdk-1206
 docs[1]{path,scope}:
   docs/backend-persistence.md,project
 github_number: 244
