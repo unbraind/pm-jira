@@ -118,8 +118,11 @@ Upstream work is tracked in [#1587](https://github.com/unbraind/pm-cli/issues/15
 - Import is create-only. A completed journal is a receipt, not a plan to
   submit again. Later Jira revisions do not overwrite local fields, status,
   body or links. When a different Jira site has the same JQL and keys, its new
-  creates use a separate stable transaction slot. A retry of that slot retains
-  the SDK's original plan validation.
+  creates use a separate stable transaction slot. When a completed target is
+  missing or its current marker differs, Jira uses the SDK's verified first
+  item version to identify the original site. A same-site retry does not
+  recreate a locally deleted item. Missing provenance refuses instead of
+  guessing which site owns the receipt.
 - An interrupted transaction keeps its original ordered plan. Jira uses the
   certified target IDs and URLs plus the journal's admitted steps. Known
   foreign occupants, unstarted targets and recorded targets missing or changed

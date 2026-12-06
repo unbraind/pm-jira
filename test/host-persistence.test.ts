@@ -310,6 +310,11 @@ test("registered Jira workflows retain the active workspace and author", async t
     assert.match(JSON.stringify(edit), /Edited via SDK/);
     assert.deepEqual((await client.get(original.id, { full: true })).item, before);
     assert.equal((await readWorkspaceTransaction(pmRoot, receipt.transactionId))?.status, "committed");
+    await client.delete(original.id, { force: true });
+    const afterDelete = await client.run("jira import", { options }) as typeof receipt;
+    assert.equal(afterDelete.imported, 0);
+    assert.equal(afterDelete.transactionId, receipt.transactionId);
+    assert.ok(!(await client.listAllComplete()).items.some(row => row.id === original.id));
   });
 
   await t.test("export agrees through nested SDK dispatch and CLI JSON and TOON", async () => {

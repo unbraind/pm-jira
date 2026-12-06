@@ -75,6 +75,14 @@ export class JiraPersistence {
             return (await host.readItemRevision(id)).item_hash;
         return (await (await importPmSdk()).readItemRevision(id, { pmRoot: this.pmRoot, cwd: this.pmRoot })).item_hash;
     }
+    /** Read the original provenance description from a verified first item version. */
+    async createdDescription(id) {
+        const host = dispatchClients.get(this);
+        const client = host ?? new (await importPmSdk()).PmClient({
+            pmRoot: this.pmRoot, cwd: this.pmRoot, noExtensions: true,
+        });
+        return (await client.get(id, { at: "1", full: true })).item.description;
+    }
     /** Run an explicitly selected filesystem coordinator with our pinned root. */
     commit(options, coordinator) {
         return coordinator({ ...options, pmRoot: this.pmRoot });

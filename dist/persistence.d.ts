@@ -35,6 +35,8 @@ export declare class JiraPersistence {
     transaction(transactionId: string): Promise<import("@unbrained/pm-cli/sdk").WorkspaceTransactionJournal | undefined>;
     /** Read a full authoritative item hash without deriving it from list projections. */
     revision(id: string): Promise<string>;
+    /** Read the original provenance description from a verified first item version. */
+    createdDescription(id: string): Promise<string | undefined>;
     /** Run an explicitly selected filesystem coordinator with our pinned root. */
     commit(options: Omit<CommitItemMutationsOptions, "pmRoot">, coordinator: (options: CommitItemMutationsOptions) => Promise<CommitItemMutationsResult>): Promise<CommitItemMutationsResult>;
     /** Prefer the host coordinator, falling back only to the compatible filesystem SDK. */

@@ -2318,14 +2318,24 @@ async function reconcileAtomicImport(
       // No replays of a completed plan. Keep local edits, including removed
       // Jira markers, and do not resurrect an owned target deleted locally.
       const admitted = new Set(journal.startedStepIds);
-      candidates = candidates.filter(({ item }, index) => {
+      const next = [];
+      for (const [index, entry] of candidates.entries()) {
+        const { item } = entry;
         const id = mutations[index]!.id;
-        const url = local.ids.get(id);
-        if (!admitted.has(recorded.get(id)!)) return !local.urls.has(item.jiraUrl);
-        if (url !== undefined && url !== item.jiraUrl) return true;
-        settledTransactionId = transactionId;
-        return false;
-      });
+        if (!admitted.has(recorded.get(id)!)) {
+          if (!local.urls.has(item.jiraUrl)) next.push(entry);
+          continue;
+        }
+        let url = local.ids.get(id);
+        if (url !== item.jiraUrl) {
+          // A tombstone or repurposed item cannot tie this receipt to a Jira site.
+          url = extractJiraKey(await persistence.createdDescription(id))?.url;
+          if (!url) atomicConflict(transactionId, "SDK history has no original Jira identity for a completed target.");
+        }
+        if (url === item.jiraUrl) settledTransactionId = transactionId;
+        else next.push(entry);
+      }
+      candidates = next;
       if (!candidates.length) return { created: 0, transactionId: settledTransactionId };
       // The former scope can include the same keys from a different Jira site.
       // Keep that receipt immutable and use a stable, separately recoverable slot.

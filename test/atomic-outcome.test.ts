@@ -110,6 +110,47 @@ test("same Jira keys from a second site receive a distinct resumable batch", asy
   assert.equal(rows.filter(row => row.description?.includes(other.host)).length, 2);
 });
 
+test("deleted targets settle only the original Jira site recorded in SDK history", async t => {
+  const root = await tracker();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
+  const first = await runImport(options, root, { atomic: true, issues: issues() });
+  assert.ok("imported" in first && first.transactionId);
+  for (const row of await readPmItems(root)) await client.delete(row.id!, { force: true });
+  assert.deepEqual(await readPmItems(root), []);
+
+  const originalRetry = await runImport(options, root, { atomic: true, issues: issues("Changed") });
+  assert.ok("imported" in originalRetry);
+  assert.equal(originalRetry.imported, 0);
+  assert.equal(originalRetry.transactionId, first.transactionId);
+  assert.deepEqual(await readPmItems(root), []);
+
+  const other = { ...options, host: "https://second.invalid" };
+  const imported = await runImport(other, root, { atomic: true, issues: issues("Second site") });
+  assert.ok("imported" in imported && imported.transactionId);
+  assert.equal(imported.imported, 2);
+  assert.notEqual(imported.transactionId, first.transactionId);
+  assert.ok((await readPmItems(root)).every(row => row.description?.includes(other.host)));
+  const repeated = await runImport(other, root, { atomic: true, issues: issues() });
+  assert.ok("imported" in repeated);
+  assert.equal(repeated.transactionId, imported.transactionId);
+  assert.equal(repeated.imported, 0);
+});
+
+test("a completed receipt with no historical Jira provenance cannot settle a new import", async t => {
+  const root = await tracker();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const selected = issues().slice(0, 1);
+  const tx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), selected.map(issue => issue.key));
+  const issue = selected[0]!;
+  const target = buildAtomicCreateMutation(issueToItem(issue, options.host), issue.key, tx, "fixture-", normalizeItemId);
+  await commitItemMutations({ pmRoot: root, transactionId: tx, author: "local",
+    mutations: [{ ...target, options: { title: "Not a Jira item" } }] });
+  const before = await readPmItems(root);
+  await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected }), /history has no original Jira identity/);
+  assert.deepEqual(await readPmItems(root), before);
+});
+
 test("a foreign occupant at a future target ID is refused before a journal or history write", async t => {
   const root = await tracker();
   t.after(() => rm(root, { recursive: true, force: true }));
