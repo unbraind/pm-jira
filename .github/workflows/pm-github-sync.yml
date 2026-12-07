@@ -9,8 +9,8 @@ on:
 permissions:
   contents: write
   pull-requests: write
-  issues: read
+  issues: write # the failure alert job opens, updates and closes its tracking issue
   actions: write
 jobs:
   gated-sync:
-    uses: unbraind/pm-github/.github/workflows/pm-github-sync.yml@3e453a856a0327acf6cc241ad6a15179b5ee9c54 # pm-github 2026.11.25
+    uses: unbraind/pm-github/.github/workflows/pm-github-sync.yml@f678a1225493e376007898d379c5bd992a4f6b68 # pm-github 2026.11.30

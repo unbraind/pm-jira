@@ -96,6 +96,17 @@ try {
           assert.equal(retry.imported, 0);
           const rows = await listAllComplete({ includeBody: true }, { pmRoot: root, cwd: working, noExtensions: true });
           assert.equal(rows.items.length, source.items.length + 1);
+          // A committed no-op retry used to be mislabeled as recovery. Ignore
+          // only that historical baseline line and require its absence here.
+          if (scenario.options.atomic) {
+            const historical = /^Atomic import resumed transaction jira-import-[a-f0-9]{12} from a prior interrupted run \(recovered 0 items\)\.$/;
+            if (label === "before") {
+              const index = diagnostics.findIndex(line => historical.test(line));
+              if (index >= 0) diagnostics.splice(index, 1);
+            } else {
+              assert.ok(!diagnostics.some(line => historical.test(line)), "a completed retry is not interruption recovery");
+            }
+          }
           results.push({ result, retry, diagnostics, created: rows.items.filter(row => String(row.title).startsWith("[SDKDIFF-"))
             .map(importedFields).sort((a, b) => String(a.title).localeCompare(String(b.title))), total: rows.items.length });
         } finally { console.error = previous; }

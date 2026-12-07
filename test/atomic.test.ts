@@ -15,11 +15,9 @@ import {
 } from "../index.ts";
 import type { JiraIssue } from "../index.ts";
 
-// On Windows the runnable pm shim is `pm.cmd`; the extensionless `pm` name is
-// not spawnable. Node also refuses to spawn `.cmd`/`.bat` directly since the
-// CVE-2024-27980 mitigation (EINVAL), so on win32 we must go through a shell.
-const PM_BIN = process.platform === "win32" ? "pm.cmd" : "pm";
-const PM_SPAWN_OPTS = { encoding: "utf-8" as const, shell: process.platform === "win32" };
+// Use the pinned test CLI even when a linked-test runner rewrites PATH.
+const PM_BIN = path.resolve("node_modules/@unbrained/pm-cli/dist/cli.js");
+const PM_SPAWN_OPTS = { encoding: "utf-8" as const };
 
 /** Resolve the real SDK helpers from the installed @unbrained/pm-cli (>=2026.7.20). */
 async function realSdk() {
@@ -60,10 +58,10 @@ function freshTracker(): string {
   // Clean up the temp dir if any setup step throws, so a setup failure never
   // leaks a workspace directory.
   try {
-    const init = spawnSync(PM_BIN, ["--path", root, "init", "test"], PM_SPAWN_OPTS);
+    const init = spawnSync(process.execPath, [PM_BIN, "--path", root, "init", "test"], PM_SPAWN_OPTS);
     assert.strictEqual(init.status, 0, `pm init failed: ${init.error?.message ?? init.stderr}`);
     // Sanity: starts empty.
-    const list = spawnSync(PM_BIN, ["--path", root, "list", "--json"], PM_SPAWN_OPTS);
+    const list = spawnSync(process.execPath, [PM_BIN, "--path", root, "list", "--json"], PM_SPAWN_OPTS);
     assert.strictEqual(list.status, 0, `pm list failed: ${list.error?.message ?? list.stderr}`);
     assert.strictEqual(JSON.parse(list.stdout).items.length, 0, "fresh tracker must be empty");
     return root;
@@ -74,23 +72,23 @@ function freshTracker(): string {
 }
 
 function itemCount(root: string): number {
-  const r = spawnSync(PM_BIN, ["--path", root, "list", "--json"], PM_SPAWN_OPTS);
+  const r = spawnSync(process.execPath, [PM_BIN, "--path", root, "list", "--json"], PM_SPAWN_OPTS);
   assert.strictEqual(r.status, 0, `pm list failed: ${r.error?.message ?? r.stderr}`);
   return JSON.parse(r.stdout).items.length;
 }
 
 function validateOk(root: string): boolean {
-  const r = spawnSync(PM_BIN, ["--path", root, "validate"], PM_SPAWN_OPTS);
+  const r = spawnSync(process.execPath, [PM_BIN, "--path", root, "validate"], PM_SPAWN_OPTS);
   return r.status === 0;
 }
 
 function historyVerifyOk(root: string, id: string): boolean {
-  const r = spawnSync(PM_BIN, ["--path", root, "history", id, "--verify"], PM_SPAWN_OPTS);
+  const r = spawnSync(process.execPath, [PM_BIN, "--path", root, "history", id, "--verify"], PM_SPAWN_OPTS);
   return r.status === 0;
 }
 
 function firstItemId(root: string): string | undefined {
-  const r = spawnSync(PM_BIN, ["--path", root, "list", "--json"], PM_SPAWN_OPTS);
+  const r = spawnSync(process.execPath, [PM_BIN, "--path", root, "list", "--json"], PM_SPAWN_OPTS);
   const items = JSON.parse(r.stdout).items as { id: string }[];
   return items[0]?.id;
 }

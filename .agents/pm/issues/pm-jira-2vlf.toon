@@ -1,0 +1,34 @@
+id: pm-jira-2vlf
+title: Use recorded Jira receipt targets and refresh concurrent retry reads
+description: Resolve committed receipt provenance independently of ID prefix and test the journal versus local-read race with a real peer process.
+type: Issue
+status: open
+priority: 2
+tags[1]: "gh:unbraind/pm-jira#257"
+created_at: "2026-12-07T02:31:16.515Z"
+updated_at: "2026-12-07T02:44:10.316Z"
+author: codex-sol
+comments[7]{created_at,author,text}:
+  "2026-12-07T02:31:36.015Z",codex-sol,Read issue #257 in full and verified the reported code path at origin/main (533380d). Reproduce on the baseline before changing production code.
+  "2026-12-07T02:35:54.150Z",codex-sol,"Baseline test with a changed ID prefix imported two deleted targets instead of zero. A separate importer process durably recorded its first create between the local snapshot and journal read, and the original importer falsely refused the target. Match committed records using creation provenance at the recorded IDs and read local items after the journal before planning."
+  "2026-12-07T02:37:02.806Z",codex-sol,"Independent revert proofs: reverting only recorded-ID provenance imports 2 deleted targets instead of 0 while the peer-process test passes. Reverting only the local read order falsely refuses the recorded target while the prefix case passes. Both runs use node --test --test-name-pattern='prefix changed=true|identical peer process' test/atomic-outcome.test.ts."
+  "2026-12-07T02:37:35.728Z",codex-sol,Linked atomic-outcome and atomic tests passed 68 of 68 with no skips. npm run typecheck and npm run docstring passed. The package does not define a lint script. Fresh npm run build regenerated the tracked distribution. Full suite and other checks remain with CI.
+  "2026-12-07T02:39:54.836Z",codex-sol,DeepScan flagged implicit receipt narrowing in the peer-process regression. Assert that the durable receipt exists explicitly before checking its phase and completed step count.
+  "2026-12-07T02:41:44.763Z",codex-sol,"Node 22 CI exposed a preserved-contract issue: moving the first corpus read made missing-SDK errors lose their recovery guidance. Retain the initial certified read and refresh only after observing an unfinished journal. This keeps the original diagnostic and still checks recorded targets against a fresh index."
+  "2026-12-07T02:44:06.757Z",codex-sol,"After the CI and DeepScan follow-ups, both atomic files passed 68 tests, and coverage-runtime passed 18 tests including the missing-SDK recovery diagnostic. No skips. Both isolated reverts still failed only their intended regressions. Build, typecheck, test typecheck and docstring gates passed."
+files[7]{path,scope}:
+  dist/index.d.ts.map,project
+  dist/index.js,project
+  dist/index.js.map,project
+  index.ts,project
+  test/atomic-outcome.test.ts,project
+  test/atomic.test.ts,project
+  test/coverage-runtime.test.ts,project
+tests[2]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-concurrency=2 test/atomic-outcome.test.ts test/atomic.test.ts,project,1000,codex-sol,"2026-12-07T02:35:57.298Z",local_mutation,fix/jira-257-1207
+  node --test --test-concurrency=2 test/coverage-runtime.test.ts,project,1000,codex-sol,"2026-12-07T02:41:48.141Z",local_mutation,fix/jira-257-1207
+docs[1]{path,scope}:
+  docs/backend-persistence.md,project
+github_number: 257
+github_url: "https://github.com/unbraind/pm-jira/issues/257"
+body: ""

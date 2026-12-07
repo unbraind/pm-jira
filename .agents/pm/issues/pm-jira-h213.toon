@@ -1,0 +1,13 @@
+id: pm-jira-h213
+title: Track strict SDK ownership proof for atomic Jira creates
+description: "The public SDK can report an unrelated existing item as an applied create. Jira rejects observed planning collisions and checks authoritative readback, but cannot fence an identical-identity collision between planning and SDK inspection. Upstream reproduction and proposed strict admission: https://github.com/unbraind/pm-cli/issues/1827"
+type: Issue
+status: open
+priority: 2
+tags[4]: sdk-gap,"upstream:pm-cli#1827","upstream:pm-cli#1828","upstream:pm-cli#1829"
+created_at: "2026-12-06T16:38:49.990Z"
+updated_at: "2026-12-06T18:07:10.184Z"
+author: codex-sol
+comments[1]{created_at,author,text}:
+  "2026-12-06T18:04:29.423Z",codex-sol,"Related public SDK gaps from Jira recovery: unbraind/pm-cli#1828 tracks typed replay and compensation attribution, and #1829 tracks exact create retry refusal on an SDK-compensated tombstone. The package workaround uses the public status, verified item history and SDK supersession; it does not remove tombstones."
+body: ""

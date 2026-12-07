@@ -24,12 +24,12 @@ Jira Data Center's separate search contract is not implemented.
 - Export pm items back out as Jira create payloads via `pm jira export` (preview, or `--push` to create issues)
 - **Convenience JQL filters** — `--project`, `--status`, `--assignee`, `--issue-type`, `--label`, `--updated-since` compose into a single JQL query (or pass full `--jql` to override)
 - **Rich field mapping** — Jira status (by name, with a `statusCategory` fallback for custom workflows), priority, issue type → pm type, labels/fix-versions/components/sprints → tags, assignee → tag; configurable with `--status-map` and a general `--map jiraField=pmField`
-- **`--dry-run` everywhere** — both import and export print the exact request / mutations they *would* make and perform **no network call** (the offline-testable, creds-free path)
+- **Offline previews** — `jira sync` and `jira import` print the exact request with `--dry-run`. `jira export --dry-run` prints its planned mutations.
 - **`pm jira validate`** — report Jira credential/base-URL readiness without leaking any secret (hostname-only preview); `--json` aware
 - **Fail-fast preflight credential gate** — a network-mutating `pm jira sync` / `pm jira import` (and `pm jira export --push`) aborts immediately with a clear, actionable message **before any pm-store read or Jira call** if `JIRA_BASE_URL` / `JIRA_EMAIL` / `JIRA_API_TOKEN` are missing. `--dry-run` and `pm jira validate` are exempt (offline). See [Preflight gate](#preflight-gate).
 - Optional, opt-in **export-on-write hook** (`PM_JIRA_PUSH_ON_WRITE`) — best-effort, never breaks your pm command, no-op without credentials
 - Jira provenance (key + browse URL) persisted in the item description and declared as `jira_key` / `jira_url` schema fields; on export, items that already carry a Jira key become an `update` (PUT) instead of a duplicate create
-- Works as a `pm jira sync`/`pm jira import` command, a `pm jira export` exporter, and a config-driven `jira-sync` importer
+- Works as a `pm jira sync`/`pm jira import` command, a `pm jira export` exporter, and a legacy SDK importer named `jira-sync`
 
 > **Which features need live Jira credentials?** Everything except the actual network round-trip is usable and testable offline. Building JQL, previewing requests/mutations with `--dry-run`, field mapping in both directions, and `pm jira validate` all work with **no creds and no network**. You only need `JIRA_BASE_URL` / `JIRA_EMAIL` / `JIRA_API_TOKEN` for: a real import fetch, `pm jira export --push` (creating/updating issues), and live reachability.
 
@@ -177,7 +177,8 @@ silent expectation that attachment or comment data came across.
 ### Exporter: `pm jira export`
 
 Local selection uses the public in-process SDK `listAllComplete` with bodies,
-all lifecycle states, strict source reads, no extensions, and unbounded output.
+all lifecycle states, strict source reads and unbounded output. Commands
+reuse the invocation client when available. Standalone path reads disable extensions.
 There is no 10,000-item ceiling or CLI JSON buffer. Both export previews and
 pushes certify the whole corpus before constructing payloads. Import and sync
 also certify it before local writes and skip issues whose browse URL already
@@ -294,35 +295,32 @@ present, and it can never fail your `pm` command (the pm hook runtime swallows
 any error). It intentionally does **not** auto-POST on every write; use the
 explicit, reviewable `pm jira export --push` to mirror items upstream.
 
-### Importer: `jira-sync` (config-driven)
+### Legacy importer: `jira-sync`
 
-Use the `jira-sync` importer in your pm-cli config for automated syncing:
+Use the supported `jira import` CLI flags to select a project and run a
+recoverable batch:
 
-```json
-{
-  "importers": {
-    "jira-sync": {
-      "project": "PROJ",
-      "maxResults": 300
-    }
-  }
-}
+```bash
+pm jira import --project PROJ --atomic
+pm jira import --project PROJ --atomic --dry-run --json
 ```
 
-Credentials are read from environment variables or from the importer config:
+The CLI uses `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN` from the
+environment. Embedded callers pass explicit `options` to
+`PmClient.run("jira-sync import", { options })`:
 
-```json
-{
-  "importers": {
-    "jira-sync": {
-      "JIRA_BASE_URL": "https://company.atlassian.net",
-      "JIRA_EMAIL": "you@company.com",
-      "JIRA_API_TOKEN": "<jira-api-token>",
-      "project": "PROJ"
-    }
-  }
-}
-```
+- `project` (or `projectKey`) or `jql` selects the issues. `maxResults` caps
+  the search. Filter options include `status`, `assignee`, `issueType`,
+  `label`, and `updatedSince`.
+- `statusMap` and `map` (or `fieldMap`) take comma-separated `key=value`
+  strings, such as `statusMap: "In Progress=blocked,Done=closed"` and
+  `map: "issuetype=Task"`.
+- `atomic: true` selects a recoverable batch. The default writes items
+  individually. `dryRun: true` returns the search request before fetching
+  or writing.
+- `host` or `JIRA_BASE_URL` supplies the HTTPS base. Supply credentials
+  separately with `JIRA_EMAIL` and `JIRA_API_TOKEN`. Use a base URL free
+  of embedded credentials and query or fragment delimiters.
 
 ## Status Mapping
 
@@ -651,6 +649,9 @@ items and Jira remain untouched. The SDK exports `captureAdfEvidence`,
 and [the runnable example](docs/examples/adf-capture.json). Snapshot approval
 requires a fresh caller-supplied source read; it does not attest live Jira freshness.
 
-Programmatic callers can reuse a bound filesystem tracker via `bindJiraPersistence`.
-See [persistence scope and remaining backend roadmap](docs/backend-persistence.md)
-for its guarantees, recovery diagnostics and conformance limits.
+Registered Jira handlers reuse the SDK client's certified reads and creates
+when the host supplies a client pinned to an absolute tracker root. Atomic
+imports also use its batch method when available. Direct SDK calls
+and older hosts use standalone SDK operations addressed to the pinned tracker.
+Embedded callers can set the workspace cwd and tracker root independently.
+See [persistence and recovery](docs/backend-persistence.md).
