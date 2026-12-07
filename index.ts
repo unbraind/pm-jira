@@ -2132,12 +2132,12 @@ async function runImportWithEnv(
     console.error(`Filtered to ${filtered.length} issues with pm status "${statusFilter.pmStatus}"`);
   }
 
-  const local = indexJiraItems(await readPmItems(persistence));
   let created = 0;
   let atomicTransactionId: string | undefined;
   if (atomic && filtered.length > 0) {
-    ({ created, transactionId: atomicTransactionId } = await reconcileAtomicImport(persistence, jql, filtered, local, opts));
+    ({ created, transactionId: atomicTransactionId } = await reconcileAtomicImport(persistence, jql, filtered, opts));
   } else {
+    const local = indexJiraItems(await readPmItems(persistence));
     for (const { issue, item } of filtered) {
       if (local.urls.has(item.jiraUrl)) continue;
       if (await createPmItem(persistence, item)) created++;
@@ -2337,25 +2337,19 @@ async function planAtomicRetry(
   const recorded = recordedCreateSteps(journal);
   const started = new Set(journal?.startedStepIds);
   if (phase === "committed") {
-    const next = [];
-    let ownsReceipt = false;
-    for (const target of targets) {
-      const url = target.entry.item.jiraUrl;
-      if (started.has(recorded.get(target.id)!)) {
-        // Current URLs suppress duplicates, but only verified creation
-        // provenance can assign a completed transaction to this Jira site.
-        const origin = extractJiraKey(await persistence.createdDescription(target.id))?.url;
-        if (!origin) atomicConflict(transactionId, "SDK history has no original Jira identity for a completed target.");
-        if (origin === url) {
-          ownsReceipt = true;
-          continue;
-        }
-      }
-      // Follow a possible successor receipt for this site even when it is
-      // already represented locally. The fresh-slot case suppresses writes.
-      next.push(target.entry);
+    const origins = new Set<string>();
+    for (const [id, step] of recorded) {
+      if (!started.has(step)) continue;
+      // Only verified creation provenance assigns a receipt to this Jira
+      // site. Look it up by the recorded ID, not the current prefix.
+      const origin = extractJiraKey(await persistence.createdDescription(id))?.url;
+      if (!origin) atomicConflict(transactionId, "SDK history has no original Jira identity for a completed target.");
+      origins.add(origin);
     }
-    return { kind: "settled", next, ownsReceipt } as const;
+    // Follow a possible successor receipt even for candidates already
+    // represented locally. The fresh-slot case suppresses writes for those.
+    const next = targets.map(({ entry }) => entry).filter(({ item }) => !origins.has(item.jiraUrl));
+    return { kind: "settled", next, ownsReceipt: next.length < targets.length } as const;
   }
   const successor = deriveAtomicTransactionId(transactionId, ["compensated"]);
   const retirement = journal?.abandonment;
@@ -2423,7 +2417,6 @@ async function reconcileAtomicImport(
   persistence: JiraPersistence,
   jql: string,
   filtered: readonly { issue: JiraIssue; item: IssueToItem }[],
-  local: ReturnType<typeof indexJiraItems>,
   opts: ImportRunOptions,
 ): Promise<{ created: number; transactionId?: string }> {
   const { normalizeItemId } = await importPmSdk();
@@ -2432,6 +2425,7 @@ async function reconcileAtomicImport(
   if (!await persistence.supportsReconciliation()) {
     // Preserve the advertised filesystem peer floor, without representing
     // this older coordinator's plan validation as target-revision checking.
+    const local = indexJiraItems(await readPmItems(persistence));
     const pending = filtered.filter(({ issue, item }) => {
       const own = buildAtomicCreateMutation(item, issue.key, transactionId, prefix, normalizeItemId).id;
       return !local.urls.has(item.jiraUrl) || local.ids.get(own) === item.jiraUrl;
@@ -2445,6 +2439,9 @@ async function reconcileAtomicImport(
   let settledTransactionId: string | undefined;
   for (;;) {
     const journal = await persistence.transaction(transactionId);
+    // A peer may have recorded a create while this invocation was reaching
+    // the journal. Index local items after observing that checkpoint.
+    const local = indexJiraItems(await readPmItems(persistence));
     const targets = candidates.map(entry => {
       const mutation = buildAtomicCreateMutation(entry.item, entry.issue.key, transactionId, prefix, normalizeItemId);
       return { entry, mutation, id: mutation.id };
@@ -2472,7 +2469,6 @@ async function reconcileAtomicImport(
       // The SDK reserves deleted IDs. Complete the old rollback under its
       // writer lock, then re-plan with the durable, fresh SDK identity.
       await persistence.supersedeTransaction(transactionId, plan.successor, author, JIRA_COMPENSATION_RETRY);
-      local = indexJiraItems(await readPmItems(persistence));
       continue;
     }
     const { pending, revisions } = plan;
