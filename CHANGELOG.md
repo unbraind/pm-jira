@@ -4,7 +4,55 @@
 
 ### Dependencies
 
+- Bump the pm-github-workflows group with 2 updates ([#253](https://github.com/unbraind/pm-jira/pull/253))
 - Bump the codeql-action group with 2 updates
+
+## 2026.12.7 - 2026-12-07
+
+No changes.
+
+## 2026.12.6 - 2026-12-06
+
+### Dependencies
+
+- Bump unbraind/pm-ops/.github/workflows/daily-release.yml ([#254](https://github.com/unbraind/pm-jira/pull/254))
+
+## 2026.12.5 - 2026-12-05
+
+### Dependencies
+
+- Bump the pm-toolchain group with 2 updates ([#251](https://github.com/unbraind/pm-jira/pull/251))
+
+## 2026.12.4 - 2026-12-04
+
+### Dependencies
+
+- Bump @unbrained/pm-cli ([#249](https://github.com/unbraind/pm-jira/pull/249))
+
+## 2026.12.3 - 2026-12-03
+
+### Dependencies
+
+- Bump the pm-toolchain group with 3 updates ([#247](https://github.com/unbraind/pm-jira/pull/247))
+
+## 2026.11.30 - 2026-12-01
+
+### Dependencies
+
+- Bump @types/node from 26.6.6 to 26.6.11 in the dependencies group ([#241](https://github.com/unbraind/pm-jira/pull/241))
+- Bump unbraind/pm-ops/.github/workflows/daily-release.yml from 2026.11.22 to 2026.11.24 ([#238](https://github.com/unbraind/pm-jira/pull/238))
+
+## 2026.11.28 - 2026-11-28
+
+### Dependencies
+
+- Bump @unbrained/pm-cli from 2026.11.23 to 2026.11.24 in the pm-toolchain group ([#236](https://github.com/unbraind/pm-jira/pull/236))
+
+## 2026.11.26 - 2026-11-26
+
+### Dependencies
+
+- Bump unbraind/pm-ops/.github/workflows/daily-release.yml from 2026.11.18 to 2026.11.22 ([#233](https://github.com/unbraind/pm-jira/pull/233))
 
 ## 2026.11.24 - 2026-11-24
 
