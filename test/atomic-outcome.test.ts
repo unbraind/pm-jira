@@ -5,9 +5,9 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { PmClient, appendHistoryEntry, commitItemMutations, commitWorkspaceTransaction, createExtensionCommandSdk, getHistoryPath, readHistoryEntries, readWorkspaceTransaction, normalizeItemId, WorkspaceTransactionInterruptedError, type WorkspaceTransactionTransition } from "@unbrained/pm-cli/sdk";
+import { PmClient, appendHistoryEntry, commitItemMutations, commitWorkspaceTransaction, config, createExtensionCommandSdk, getHistoryPath, readHistoryEntries, readSettings, readWorkspaceTransaction, normalizeItemId, WorkspaceTransactionInterruptedError, type WorkspaceTransactionTransition } from "@unbrained/pm-cli/sdk";
 import { buildAtomicCreateMutation, buildJql, deriveAtomicTransactionId, importJiraAtomic, issueToItem, readPmItems, runImport, type JiraIssue } from "../index.ts";
-import { bindJiraHostInvocation } from "../persistence.ts";
+import { bindJiraHostInvocation, JiraPersistence } from "../persistence.ts";
 
 /** Use real SDK initialization without Git or a CLI subprocess. */
 async function tracker() {
@@ -113,7 +113,7 @@ test("same Jira keys from a second site receive a distinct resumable batch", asy
   assert.equal(rows.filter(row => row.description?.includes(other.host)).length, 2);
 });
 
-test("deleted targets settle only the original Jira site recorded in SDK history", async t => {
+for (const prefixChanged of [false, true]) test(`deleted targets settle only the original Jira site recorded in SDK history (prefix changed=${prefixChanged})`, async t => {
   const root = await tracker();
   t.after(() => rm(root, { recursive: true, force: true }));
   const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
@@ -121,6 +121,10 @@ test("deleted targets settle only the original Jira site recorded in SDK history
   assert.ok("imported" in first && first.transactionId);
   for (const row of await readPmItems(root)) await client.delete(row.id!, { force: true });
   assert.deepEqual(await readPmItems(root), []);
+  if (prefixChanged) {
+    await config("project", "set", "id-prefix", "renamed-", {}, { pmRoot: root, cwd: root });
+    assert.equal((await readSettings(root)).id_prefix, "renamed-");
+  }
 
   const originalRetry = await runImport(options, root, { atomic: true, issues: issues("Changed") });
   assert.ok("imported" in originalRetry);
@@ -254,6 +258,48 @@ test("concurrent identical attempts acknowledge only the creates each SDK run ad
   assert.equal((await readPmItems(root)).length, 2);
 });
 
+test("an identical peer process can record a target before retry reads the SDK journal", async t => {
+  const root = await tracker();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const selected = issues();
+  let peerStarted = false;
+  // Hold the first journal read while a separate importer writes a real SDK
+  // checkpoint. Only the read order is controlled, not the SDK or its data.
+  class ConcurrentPeer extends JiraPersistence {
+    override async transaction(id: string) {
+      if (!peerStarted) {
+        peerStarted = true;
+        const peer = spawnSync(process.execPath, ["--input-type=module", "-e", `
+          import { commitItemMutations, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
+          const [module, root, options, issues] = process.argv.slice(1);
+          const { runImport } = await import(module);
+          try {
+            await runImport(JSON.parse(options), root, { atomic: true, issues: JSON.parse(issues),
+              commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(event) {
+                if (event.transition === "step_recorded") throw new WorkspaceTransactionInterruptedError("Peer recorded its first create");
+              } }),
+            });
+          } catch (error) {
+            if (!error.message.includes("Peer recorded its first create")) throw error;
+            process.exitCode = 73;
+          }
+        `, new URL("../index.ts", import.meta.url).href, root, JSON.stringify(options), JSON.stringify(selected)],
+        { encoding: "utf8", timeout: 30_000 });
+        assert.equal(peer.status, 73, peer.error?.message ?? peer.stderr);
+        assert.equal((await readPmItems(root)).length, 1);
+      }
+      return super.transaction(id);
+    }
+  }
+  const resumed = await runImport(options, new ConcurrentPeer(root), { atomic: true, issues: selected });
+  assert.ok("imported" in resumed && resumed.transactionId);
+  assert.equal(resumed.imported, 1);
+  const receipt = await readWorkspaceTransaction(root, resumed.transactionId);
+  assert.ok(receipt, "the resumed transaction left a durable receipt");
+  assert.equal(receipt.status, "committed");
+  assert.equal(receipt.completedStepIds.length, 2);
+  assert.equal((await readPmItems(root)).length, 2);
+});
 
 test("retry refuses when a recorded target has lost its Jira identity", async t => {
   const root = await tracker();

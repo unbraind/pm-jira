@@ -118,15 +118,18 @@ Upstream work is tracked in [#1587](https://github.com/unbraind/pm-cli/issues/15
 - Import is create-only. A completed journal is a receipt, not a plan to
   submit again. Only verified creation history assigns a receipt to a Jira
   identity. Current Jira URLs suppress duplicates but cannot reassign a
-  receipt. A same-site retry does not recreate a locally deleted item; a
-  distinct site with the same keys can still get a separate receipt.
+  receipt. A same-site retry looks up the recorded item IDs and does not
+  recreate a locally deleted item even after an ID prefix change. A distinct
+  site with the same keys can still get a separate receipt.
 - New batches are sent in stable key order. For an interrupted batch, Jira
   matches the newly mapped mutations to the known retained item-batch
   receipt. It submits only the original ordered plan, even when Jira returns
   the same payload in another order. Changed mapped content cannot resume
   that plan. A different set of Jira keys still has its own scope ID.
-  Forward recovery refuses missing recorded creates and unknown occupants. It
-  checks full SDK revision hashes for retained targets before and after the
+  Forward recovery refreshes the initial local snapshot after reading an
+  unfinished SDK journal so a peer's recorded create is not checked against
+  an older list. It refuses missing recorded creates and unknown occupants,
+  and checks full SDK revision hashes for retained targets before and after the
   batch. A concurrent change detected after commit is reported as a readback
   conflict, not a rollback.
 - A compensating batch is settled through SDK supersession. An absent create
