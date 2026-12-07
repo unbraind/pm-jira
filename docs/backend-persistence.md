@@ -126,10 +126,10 @@ Upstream work is tracked in [#1587](https://github.com/unbraind/pm-cli/issues/15
   receipt. It submits only the original ordered plan, even when Jira returns
   the same payload in another order. Changed mapped content cannot resume
   that plan. A different set of Jira keys still has its own scope ID.
-  Forward recovery reads local items after observing the SDK journal so a
-  peer's recorded create is not checked against an older list. It refuses
-  missing recorded creates and unknown occupants, and checks full SDK
-  revision hashes for retained targets before and after the
+  Forward recovery refreshes the initial local snapshot after reading an
+  unfinished SDK journal so a peer's recorded create is not checked against
+  an older list. It refuses missing recorded creates and unknown occupants,
+  and checks full SDK revision hashes for retained targets before and after the
   batch. A concurrent change detected after commit is reported as a readback
   conflict, not a rollback.
 - A compensating batch is settled through SDK supersession. An absent create

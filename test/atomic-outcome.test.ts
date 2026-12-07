@@ -295,7 +295,8 @@ test("an identical peer process can record a target before retry reads the SDK j
   assert.ok("imported" in resumed && resumed.transactionId);
   assert.equal(resumed.imported, 1);
   const receipt = await readWorkspaceTransaction(root, resumed.transactionId);
-  assert.equal(receipt?.status, "committed");
+  assert.ok(receipt, "the resumed transaction left a durable receipt");
+  assert.equal(receipt.status, "committed");
   assert.equal(receipt.completedStepIds.length, 2);
   assert.equal((await readPmItems(root)).length, 2);
 });
