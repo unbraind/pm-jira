@@ -1,11 +1,11 @@
 # Changelog
 
-## Unreleased
+## 2026.12.8 - 2026-12-08
 
 ### Dependencies
 
+- Bump the codeql-action group with 2 updates ([#232](https://github.com/unbraind/pm-jira/pull/232))
 - Bump the pm-github-workflows group with 2 updates ([#253](https://github.com/unbraind/pm-jira/pull/253))
-- Bump the codeql-action group with 2 updates
 
 ## 2026.12.7 - 2026-12-07
 
