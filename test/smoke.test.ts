@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { createExtensionTestHarness, type ExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
+import { jiraHarnessFactory, overrideFixtureEnv } from "./support/runtime.ts";
 
 import extension, {
   EXIT_CODE,
@@ -57,18 +57,7 @@ import extension, {
 // behavioural test below via runCommand / runImporter / runExporter.
 // ---------------------------------------------------------------------------
 
-let harness: ExtensionTestHarness | undefined;
-
-async function getHarness(): Promise<ExtensionTestHarness> {
-  if (!harness) {
-    harness = await createExtensionTestHarness(extension, {
-      name: "pm-jira",
-      capabilities: ["commands", "schema", "importers", "hooks", "preflight"],
-    });
-    assert.deepEqual(harness.activation.failed, [], "activation must not fail");
-  }
-  return harness;
-}
+const getHarness = jiraHarnessFactory(extension);
 
 test("extension has required shape", () => {
   assert.ok(extension, "module should export a default value");
@@ -292,13 +281,13 @@ test("adfToPlainText extracts text from nested ADF nodes", () => {
       { type: "paragraph", content: [{ type: "text", text: "Hello " }, { type: "text", text: "world" }] },
     ],
   };
-  assert.strictEqual(adfToPlainText(adf as any), "Hello world");
+  assert.strictEqual(adfToPlainText(adf), "Hello world");
   assert.strictEqual(adfToPlainText(null), "");
 });
 
 test("plainTextToAdf round-trips through adfToPlainText", () => {
   const adf = plainTextToAdf("round trip");
-  assert.strictEqual(adfToPlainText(adf as any), "round trip");
+  assert.strictEqual(adfToPlainText(adf), "round trip");
   // Empty text must still produce a valid (non-empty) ADF doc.
   assert.strictEqual(plainTextToAdf("").content.length, 1);
 });
@@ -326,7 +315,7 @@ test("issueToItem maps a Jira issue to pm-create fields with provenance", () => 
       customfield_10020: [{ name: "Sprint 12" }],
     },
   };
-  const item = issueToItem(issue as any, "https://x.atlassian.net");
+  const item = issueToItem(issue, "https://x.atlassian.net");
   assert.strictEqual(item.title, "[PROJ-7] Fix the thing");
   assert.strictEqual(item.status, "in_progress");
   assert.strictEqual(item.priority, 2);
@@ -348,7 +337,7 @@ test("itemToJiraPayload renders a Jira create payload", () => {
   assert.strictEqual(payload.fields.summary, "Ship it");
   assert.strictEqual(payload.fields.issuetype.name, "Task");
   assert.deepStrictEqual(payload.fields.labels, ["a-b", "c"]); // spaces -> dashes
-  assert.strictEqual(adfToPlainText(payload.fields.description as any), "the body");
+  assert.strictEqual(adfToPlainText(payload.fields.description), "the body");
   // Without a project key the field is omitted (transform stays pure).
   assert.strictEqual(itemToJiraPayload({ title: "x" }).fields.project, undefined);
 });
@@ -461,22 +450,15 @@ test("pm jira export --push throws a USAGE CommandError when credentials are mis
 });
 
 test("jira sync throws when neither --project nor --jql is given", async () => {
-  const prev = {
-    url: process.env.JIRA_BASE_URL, token: process.env.JIRA_API_TOKEN, email: process.env.JIRA_EMAIL,
-  };
+  const restore = overrideFixtureEnv({ JIRA_BASE_URL: "https://example.atlassian.net", JIRA_API_TOKEN: "x", JIRA_EMAIL: "a@b.c" });
   try {
-    process.env.JIRA_BASE_URL = "https://example.atlassian.net";
-    process.env.JIRA_API_TOKEN = "x";
-    process.env.JIRA_EMAIL = "a@b.c";
     const ext = await getHarness();
     await assert.rejects(
       async () => ext.runCommand({ command: "jira sync", options: {}, pmRoot: ".agents/pm" }),
       /--project|--jql/
     );
   } finally {
-    if (prev.url) process.env.JIRA_BASE_URL = prev.url; else delete process.env.JIRA_BASE_URL;
-    if (prev.token) process.env.JIRA_API_TOKEN = prev.token; else delete process.env.JIRA_API_TOKEN;
-    if (prev.email) process.env.JIRA_EMAIL = prev.email; else delete process.env.JIRA_EMAIL;
+    restore();
   }
 });
 
@@ -611,7 +593,7 @@ test("issueToItem uses statusCategory fallback + issue type + assignee tag", () 
       issuetype: { name: "Bug" },
     },
   };
-  const item = issueToItem(issue as any, "https://x.atlassian.net");
+  const item = issueToItem(issue, "https://x.atlassian.net");
   assert.strictEqual(item.status, "in_progress"); // via category fallback
   assert.strictEqual(item.type, "Bug");
   assert.strictEqual(item.priority, 4);
@@ -635,7 +617,7 @@ test("issueToItem honors --map type/status pins and assignee=skip", () => {
       issuetype: { name: "Task" },
     },
   };
-  const item = issueToItem(issue as any, "https://x.atlassian.net", {
+  const item = issueToItem(issue, "https://x.atlassian.net", {
     fieldMap: { type: "Chore", status: "open", assignee: "skip" },
   });
   assert.strictEqual(item.type, "Chore");
@@ -660,7 +642,7 @@ test("issueToItem can suppress noisy Jira context tags with --map ignore", () =>
       issuetype: { name: "Task" },
     },
   };
-  const item = issueToItem(issue as any, "https://x.atlassian.net", {
+  const item = issueToItem(issue, "https://x.atlassian.net", {
     fieldMap: parseFieldMap("labels=ignore,fixversions=ignore,components=ignore,sprint=ignore,assignee=ignore,duedate=ignore"),
   });
   assert.deepStrictEqual(item.tags, []);
@@ -682,7 +664,7 @@ test("issueToItem still accepts a bare statusMap (back-compat 3rd arg)", () => {
       issuetype: { name: "Task" },
     },
   };
-  const item = issueToItem(issue as any, "https://x.atlassian.net", parseStatusMap("QA=blocked"));
+  const item = issueToItem(issue, "https://x.atlassian.net", parseStatusMap("QA=blocked"));
   assert.strictEqual(item.status, "blocked");
 });
 
@@ -766,7 +748,7 @@ test("buildExportPlan update entries carry a PUT to the issue endpoint and a pay
   // The payload the PUT will send (project stripped at PUT time, but summary
   // is what the user sees in the dry-run plan).
   assert.strictEqual(upd.payload.fields.summary, "Has a key");
-  assert.strictEqual(adfToPlainText(upd.payload.fields.description as any), "updated body");
+  assert.strictEqual(adfToPlainText(upd.payload.fields.description), "updated body");
 });
 
 // --- import progress feedback ---------------------------------------------
@@ -795,7 +777,7 @@ test("countIssueExtras counts attachments and comments (total or array length)",
       attachment: [{}, {}],
       comment: { total: 3 },
     },
-  } as any;
+  };
   const r = countIssueExtras(withBoth);
   assert.strictEqual(r.attachments, 2);
   assert.strictEqual(r.comments, 3);
@@ -805,14 +787,14 @@ test("countIssueExtras counts attachments and comments (total or array length)",
   const arrComments = countIssueExtras({
     key: "X-2",
     fields: { summary: "s", status: { name: "To Do", statusCategory: { key: "new" } }, comment: { comments: [{}] } },
-  } as any);
+  });
   assert.strictEqual(arrComments.comments, 1);
 
   // None present -> hasExtras false, zero counts.
   const none = countIssueExtras({
     key: "X-3",
     fields: { summary: "s", status: { name: "To Do", statusCategory: { key: "new" } } },
-  } as any);
+  });
   assert.deepStrictEqual(none, { attachments: 0, comments: 0, hasExtras: false });
 });
 
@@ -891,7 +873,7 @@ function threeCreatePlan() {
     { id: "item-2", title: "Second", type: "bug" },
     { id: "item-3", title: "Third", type: "feature" },
   ];
-  return buildExportPlan(items as any, "https://example.atlassian.net", { projectKey: "PROJ" });
+  return buildExportPlan(items, "https://example.atlassian.net", { projectKey: "PROJ" });
 }
 
 test("runExportPush: a failing create item is isolated and the batch continues", async () => {
@@ -930,7 +912,7 @@ test("runExportPush: a failing update item is isolated and the batch continues",
     { id: "item-a", title: "A", description: jiraProvenance("PROJ-1", "https://example.atlassian.net/browse/PROJ-1") },
     { id: "item-b", title: "B", description: jiraProvenance("PROJ-2", "https://example.atlassian.net/browse/PROJ-2") },
   ];
-  const plan = buildExportPlan(items as any, "https://example.atlassian.net", { projectKey: "PROJ" });
+  const plan = buildExportPlan(items, "https://example.atlassian.net", { projectKey: "PROJ" });
   const attempted: string[] = [];
   const deps = {
     post: async () => "{}",
@@ -967,7 +949,7 @@ test("runExportPush: never PUTs an existing item when updateExisting is off (cou
     { id: "new-1", title: "New", type: "task" },
     { id: "old-1", title: "Old", description: jiraProvenance("PROJ-9", "https://example.atlassian.net/browse/PROJ-9") },
   ];
-  const plan = buildExportPlan(items as any, "https://example.atlassian.net", { projectKey: "PROJ" });
+  const plan = buildExportPlan(items, "https://example.atlassian.net", { projectKey: "PROJ" });
   let puts = 0;
   const deps = { post: async () => "{}", put: async () => { puts++; return ""; }, logError: makeLogCapture().logError };
   const result = await runExportPush(plan, { authHeader: "Basic x", updateExisting: false }, deps);
@@ -1021,13 +1003,8 @@ test("parseFieldMap is reached via --field-map alias in runImport dry-run", asyn
 });
 
 test("--project-key alias drives the import dry-run (no creds needed)", async () => {
-  const prev = {
-    url: process.env.JIRA_BASE_URL, token: process.env.JIRA_API_TOKEN, email: process.env.JIRA_EMAIL,
-  };
+  const restore = overrideFixtureEnv({ JIRA_BASE_URL: undefined, JIRA_API_TOKEN: undefined, JIRA_EMAIL: undefined });
   try {
-    delete process.env.JIRA_BASE_URL;
-    delete process.env.JIRA_API_TOKEN;
-    delete process.env.JIRA_EMAIL;
     const ext = await getHarness();
     const { result } = await ext.runCommand({
       command: "jira sync",
@@ -1039,9 +1016,7 @@ test("--project-key alias drives the import dry-run (no creds needed)", async ()
     assert.strictEqual(res.project, "ALIASPROJ");
     assert.match(res.jql, /^project = ALIASPROJ AND statusCategory != Done/);
   } finally {
-    if (prev.url) process.env.JIRA_BASE_URL = prev.url; else delete process.env.JIRA_BASE_URL;
-    if (prev.token) process.env.JIRA_API_TOKEN = prev.token; else delete process.env.JIRA_API_TOKEN;
-    if (prev.email) process.env.JIRA_EMAIL = prev.email; else delete process.env.JIRA_EMAIL;
+    restore();
   }
 });
 

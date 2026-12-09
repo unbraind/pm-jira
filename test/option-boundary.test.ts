@@ -1,15 +1,13 @@
 /** Entire option-table properties use real SDK handlers and a recording TLS Jira fixture. */
+import { PM_BIN, initFixture, installFixturePackage, isolatedFixtureEnv, jiraHarness, readFixtureItems, scratchDir, startFixtureServer, trustedFixtureCertificate, useFixtureCredentials } from "./support/runtime.ts";
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import https from "node:https";
-import { dirname, join, resolve } from "node:path";
-import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { generate } from "selfsigned";
-import { PmClient, isPmCliExpectedError, listAllComplete } from "@unbrained/pm-cli/sdk";
-import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
+import { PmClient, isPmCliExpectedError } from "@unbrained/pm-cli/sdk";
 import extension, { readStringOptionAliased, optionEnabled, runExportPush, buildExportPlan } from "../index.ts";
 import { JIRA_OPTION_TABLE, parseJiraOptions } from "../option-boundary.ts";
 
@@ -39,15 +37,14 @@ test("one boundary rejects unusable bags/scalars, checks all aliases, snapshots 
 });
 
 test("every command option: absent / empty / spaces / tab / CRLF / valid, with zero HTTP on blanks", async t => {
-  const root = mkdtempSync(join(tmpdir(), "jira-options-")); t.after(() => rmSync(root, { recursive: true, force: true }));
-  const cli = resolve("node_modules/@unbrained/pm-cli/dist/cli.js");
-  const env = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root), PM_AUTHOR: "option-fixture", HOME: join(root, "home") };
-  execFileSync(process.execPath, [cli, "--path", root, "init", "fixture"], { env, stdio: "pipe" });
+  const root = scratchDir(t, "jira-options-");
+  const cli = PM_BIN;
+  const env = isolatedFixtureEnv(root, "option-fixture");
+  initFixture(root, env);
   const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true, author: "option-fixture" });
   await client.create({ title: "Fixture", type: "Task", status: "open" });
-  const before = (await listAllComplete({ includeBody: true }, { pmRoot: root, cwd: root, noExtensions: true })).items;
-  const { cert, private: key } = await generate([{ name: "commonName", value: "localhost" }], { keyType: "ec", algorithm: "sha256", extensions: [{ name: "subjectAltName", altNames: [{ type: 7, ip: "127.0.0.1" }] }] });
-  const ca = https.globalAgent.options.ca; https.globalAgent.options.ca = cert; t.after(() => { https.globalAgent.options.ca = ca; });
+  const before = await readFixtureItems(root);
+  const { cert, private: key } = await trustedFixtureCertificate(t);
   const calls: { method: string; url: string }[] = [];
   const status = (id: string, name: string, category: string) => ({ id, name, statusCategory: { key: category } });
   const server = https.createServer({ key, cert }, (request, response) => {
@@ -60,17 +57,13 @@ test("every command option: absent / empty / spaces / tab / CRLF / valid, with z
     else if (request.url!.includes("/transitions")) response.end(JSON.stringify({ transitions: [{ id: "31", name: "Finish", to: status("2", "Done", "done"), fields: {} }] }));
     else response.end(JSON.stringify({ key: "DEMO-1", fields: { status: status("1", "Open", "new") } }));
   });
-  server.listen(0, "127.0.0.1"); await once(server, "listening");
-  t.after(async () => { server.closeAllConnections(); server.close(); await once(server, "close"); });
-  const address = server.address(); assert.ok(address && typeof address === "object"); const host = `https://127.0.0.1:${address.port}`;
-  const saved = { JIRA_BASE_URL: process.env.JIRA_BASE_URL, JIRA_EMAIL: process.env.JIRA_EMAIL, JIRA_API_TOKEN: process.env.JIRA_API_TOKEN };
-  process.env.JIRA_BASE_URL = host; process.env.JIRA_EMAIL = "fixture@example.invalid"; process.env.JIRA_API_TOKEN = "synthetic";
-  t.after(() => { for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
+  const host = await startFixtureServer(t, server);
+  useFixtureCredentials(t, host);
   t.mock.method(console, "error", () => {});
   const contract = join(root, "create.json"); const snapshot = join(root, "snapshot.json");
   writeFileSync(contract, JSON.stringify({ metadata: { version: 1, revision: "r1", project: "DEMO", issueType: "Task", fields: [{ id: "summary", name: "Summary", required: true, type: "string" }] }, project: "DEMO", issueType: "Task", answers: { summary: "Fixture" } }));
   writeFileSync(snapshot, JSON.stringify({ version: 1, site: "https://example.invalid", principal: "fixture", scope: "fixture", capturedAt: "2026-10-26T00:00:00.000Z", jql: "project = DEMO", pages: [{ keys: [], isLast: true }], visibility: [] }));
-  const harness = await createExtensionTestHarness(extension, { name: "pm-jira", capabilities: ["commands", "schema", "importers", "hooks", "preflight"] });
+  const harness = await jiraHarness(extension);
   const registrations = harness.activation.registrations.flags;
   // Reconcile every value-bearing registration; config-only credential options
   // are explicitly inventoried because the legacy importer has no flag surface.
@@ -131,10 +124,9 @@ test("every command option: absent / empty / spaces / tab / CRLF / valid, with z
   assert.equal(updated.updated, 1); assert.ok(calls.some(call => call.method === "PUT"));
   assert.ok(calls.some(call => call.method === "POST"), "valid/absent controls must reach the real fake Jira server");
   assert.ok(calls.some(call => call.method === "GET"));
-  assert.deepEqual((await listAllComplete({ includeBody: true }, { pmRoot: root, cwd: root, noExtensions: true })).items, before);
+  assert.deepEqual(await readFixtureItems(root), before);
   // Installed CLI fixed case: parsing, preflight and handler all run without git.
-  const pkg = join(root, "package"); mkdirSync(pkg); cpSync(resolve("dist"), join(pkg, "dist"), { recursive: true }); cpSync(resolve("manifest.json"), join(pkg, "manifest.json"));
-  execFileSync(process.execPath, [cli, "--path", root, "package", "install", pkg, "--project"], { env, stdio: "pipe" });
+  installFixturePackage(root, env);
   const certificate = join(root, "ca.pem"); writeFileSync(certificate, cert);
   const count = calls.length; const child = spawn(process.execPath, [cli, "--path", root, "jira", "export", "--project", "DEMO", "--host", host, "--create-contract", " ", "--push", "--json"], {
     cwd: root, env: { ...env, JIRA_BASE_URL: host, JIRA_EMAIL: "fixture@example.invalid", JIRA_API_TOKEN: "synthetic", NODE_EXTRA_CA_CERTS: certificate }, stdio: ["ignore", "pipe", "pipe"],

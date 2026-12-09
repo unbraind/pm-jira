@@ -1,5 +1,5 @@
 /** File adapter and host-owned command registration for create previews. */
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { readContractJson } from "./contract-file.ts";
 import { resolve } from "node:path";
 import { parseJiraOptions } from "./option-boundary.ts";
 import type { ExtensionApi } from "@unbrained/pm-cli/sdk/authoring";
@@ -8,24 +8,8 @@ import type { JiraCreatePreviewResult, JiraCreateRefusal } from "./create-previe
 
 /** Read bounded regular JSON input without trusting file size or blocking on FIFOs. */
 export function readCreateContract(file: string): { value: unknown } | JiraCreateRefusal {
-  let fd: number;
-  try { fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK); }
-  catch { return createPreviewRefusal("input_read"); }
-  let failure: JiraCreateRefusal;
-  try {
-    if (!fstatSync(fd).isFile()) return createPreviewRefusal("input_read");
-    const buffer = Buffer.alloc(1024 * 1024 + 1);
-    let bytes = 0;
-    while (bytes < buffer.length) {
-      const count = readSync(fd, buffer, bytes, buffer.length - bytes, null);
-      if (count === 0) break;
-      bytes += count;
-    }
-    if (bytes === buffer.length) return createPreviewRefusal("input_read");
-    return { value: JSON.parse(buffer.subarray(0, bytes).toString("utf8")) as unknown };
-  } catch { failure = createPreviewRefusal("input_read"); }
-  finally { closeSync(fd); }
-  return failure;
+  const result = readContractJson(file, 1024 * 1024);
+  return "error" in result ? createPreviewRefusal("input_read") : result;
 }
 /** Compile exactly the supplied contract; SDK and CLI share the same strict input boundary. */
 export function runCreatePreview(options: Record<string, unknown>, cwd: string): JiraCreatePreviewResult {

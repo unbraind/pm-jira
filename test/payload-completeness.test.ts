@@ -1,16 +1,13 @@
+import { exportFixtureMetadata } from "./support/create-contract.ts";
+import { jiraHarness, readRequestBody, seedExportFixture, startFixtureServer, trustedFixtureCertificate, useFixtureCredentials } from "./support/runtime.ts";
 import { testDepth } from "./support/depth.ts";
 /** Independent refuse/allow corpora separate CLI values from metadata-driven create payloads. */
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import https from "node:https";
-import { dirname, join, resolve } from "node:path";
-import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { generate } from "selfsigned";
-import { PmClient, isPmCliExpectedError, listAllComplete } from "@unbrained/pm-cli/sdk";
-import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
+import { isPmCliExpectedError } from "@unbrained/pm-cli/sdk";
 import extension, { buildExportPlan, previewJiraCreate, readPmItems, runExportPush } from "../index.ts";
 import type { JiraCreateField, JiraCreateMetadata, JiraCreateValue } from "../index.ts";
 
@@ -89,40 +86,34 @@ test("payload empties follow required flags, with exact option/user choices and 
 });
 
 test("seed 0x454d5054: MUST-ALLOW optional empties and MUST-REFUSE required empties / CLI blanks", async t => {
-  const root = mkdtempSync(join(tmpdir(), "jira-payload-")); t.after(() => rmSync(root, { recursive: true, force: true }));
-  const cli = resolve("node_modules/@unbrained/pm-cli/dist/cli.js");
-  execFileSync(process.execPath, [cli, "--path", root, "init", "fixture"], { stdio: "pipe", env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) } });
-  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true, author: "payload-fixture" });
-  await client.create({ title: "Untagged fixture", type: "Task", status: "open" });
-  const readback = async () => (await listAllComplete({ includeBody: true }, { pmRoot: root, cwd: root, noExtensions: true })).items;
-  const before = await readback(); const items = await readPmItems(root);
-  const { cert, private: key } = await generate([{ name: "commonName", value: "localhost" }], { keyType: "ec", algorithm: "sha256", extensions: [{ name: "subjectAltName", altNames: [{ type: 7, ip: "127.0.0.1" }] }] });
-  const previousCa = https.globalAgent.options.ca; https.globalAgent.options.ca = cert; t.after(() => { https.globalAgent.options.ca = previousCa; });
+  const { root, readback, before } = await seedExportFixture(t, "jira-payload-", "payload-fixture", { title: "Untagged fixture", type: "Task", status: "open" });
+  const items = await readPmItems(root);
+  const { cert, private: key } = await trustedFixtureCertificate(t);
   let current: JiraCreateMetadata;
+  /** Install the oracle's schema before the next request or contract write. */
+  function useSchema(schema: JiraCreateMetadata): JiraCreateMetadata {
+    current = schema;
+    return schema;
+  }
   const posts: { fields: Record<string, unknown>; accepted: boolean }[] = [];
   const methods: string[] = [];
   const server = https.createServer({ key, cert }, (request, response) => {
-    methods.push(request.method!); let body = ""; request.on("data", data => { body += String(data); });
-    request.on("end", () => {
+    methods.push(request.method!);
+    readRequestBody(request, body => {
       const payload = JSON.parse(body) as { fields: Record<string, unknown> };
       const accepted = current.fields.every(field => accepts(field, payload.fields[field.id]));
       posts.push({ fields: payload.fields, accepted }); response.setHeader("Content-Type", "application/json"); response.setHeader("Connection", "close");
       response.statusCode = accepted ? 201 : 400; response.end(JSON.stringify(accepted ? { key: "DEMO-99" } : { errorMessages: ["schema refusal"] }));
     });
   });
-  server.listen(0, "127.0.0.1"); await once(server, "listening"); t.after(async () => { server.closeAllConnections(); server.close(); await once(server, "close"); });
-  const address = server.address(); assert.ok(address && typeof address === "object"); const host = `https://127.0.0.1:${address.port}`;
-  const saved = { JIRA_EMAIL: process.env.JIRA_EMAIL, JIRA_API_TOKEN: process.env.JIRA_API_TOKEN };
-  process.env.JIRA_EMAIL = "fixture@example.invalid"; process.env.JIRA_API_TOKEN = "synthetic";
-  t.after(() => { for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
+  const host = await startFixtureServer(t, server);
+  useFixtureCredentials(t);
+  const harness = await jiraHarness(extension);
   t.mock.method(console, "error", () => {});
-  const harness = await createExtensionTestHarness(extension, { name: "pm-jira", capabilities: ["commands", "schema", "importers", "hooks", "preflight"] });
   const contractFile = join(root, "create.json");
   const intent = (metadata: JiraCreateMetadata, answers: Record<string, JiraCreateValue> = {}) => ({ metadata, project: "DEMO", issueType: "Task", answers });
-  const base = (): JiraCreateMetadata => ({ version: 1, revision: "fixed", project: "DEMO", issueType: "Task", fields: [
-    { id: "summary", name: "Summary", required: true, type: "string" }, { id: "labels", name: "Labels", required: false, type: "strings" },
-  ] });
-  current = base(); writeFileSync(contractFile, JSON.stringify(intent(current)));
+
+  writeFileSync(contractFile, JSON.stringify(intent(useSchema(exportFixtureMetadata()))));
   // Fixed MUST-ALLOW review case uses the actual exporter's labels: [], with no tags.
   const fixedStart = posts.length;
   try {
@@ -148,7 +139,7 @@ test("seed 0x454d5054: MUST-ALLOW optional empties and MUST-REFUSE required empt
   let allowed = 0; let refusedRequired = 0; let refusedOptions = 0;
   const roles = new Set<string>(); const emptyCoverage = new Set<string>();
   for (let sequence = 0; sequence < testDepth(512); sequence++) {
-    const metadata = base(); metadata.revision = `seed-${sequence}`;
+    const metadata = exportFixtureMetadata(); metadata.revision = `seed-${sequence}`;
     metadata.fields = [metadata.fields[0]!, ...schemas.map(({ field }) => ({ ...field, required: Boolean(next() & 1) }))];
     const payload = buildExportPlan(items, host, { projectKey: "DEMO" });
     const emptyIds: string[] = [];
@@ -161,7 +152,7 @@ test("seed 0x454d5054: MUST-ALLOW optional empties and MUST-REFUSE required empt
       if (!definition.required) { emptyIds.push(field.id); emptyCoverage.add(`${field.type}:${value === ABSENT ? "absent" : JSON.stringify(value)}`); }
       const optionalValue = EMPTY[next() % EMPTY.length]!; if (optionalValue !== ABSENT) optional[field.id] = optionalValue;
     }
-    current = metadata; let count = posts.length;
+    useSchema(metadata); let count = posts.length;
     const good = await runExportPush(payload, { authHeader: "synthetic", updateExisting: false, createContract: intent(metadata) });
     assert.equal(good.created, 1); assert.equal(posts.length, count + 1); allowed++;
     for (const id of emptyIds) assert.equal(Object.hasOwn(posts.at(-1)!.fields, id), false);
@@ -171,7 +162,7 @@ test("seed 0x454d5054: MUST-ALLOW optional empties and MUST-REFUSE required empt
     const badPlan = structuredClone(payload); const missing = EMPTY[next() % EMPTY.length]!;
     const badFields = badPlan.entries[0]!.payload.fields as unknown as Record<string, unknown>;
     if (missing === ABSENT) delete badFields[field.id]; else badFields[field.id] = missing;
-    count = methods.length; current = badMetadata;
+    count = methods.length; useSchema(badMetadata);
     await assert.rejects(runExportPush(badPlan, { authHeader: "synthetic", updateExisting: false, createContract: intent(badMetadata) }), error => isPmCliExpectedError(error) && error.exitCode === 2);
     assert.equal(methods.length, count); refusedRequired++;
     // CLI blanks remain refused even though empty values inside JSON are valid payload input.
@@ -180,8 +171,8 @@ test("seed 0x454d5054: MUST-ALLOW optional empties and MUST-REFUSE required empt
     count = methods.length;
     await assert.rejects(harness.runExporter({ exporter: "jira", pmRoot: root, options: { host, project: "DEMO", push: true, "create-contract": contractFile, [key]: blank } }), error => isPmCliExpectedError(error) && error.exitCode === 2 && error.code === "invalid_option");
     assert.equal(methods.length, count); refusedOptions++;
-    current = { ...metadata, fields: metadata.fields.map((row, index) => index === 0 ? row : { ...row, required: false }) };
-    writeFileSync(contractFile, JSON.stringify(intent(current, optional)));
+    const optionalSchema = useSchema({ ...metadata, fields: metadata.fields.map((row, index) => index === 0 ? row : { ...row, required: false }) });
+    writeFileSync(contractFile, JSON.stringify(intent(optionalSchema, optional)));
     count = posts.length;
     const validCLI = await harness.runExporter({ exporter: "jira", pmRoot: root, options: { host: ` ${host} `, project: " DEMO ", push: true, "create-contract": contractFile } });
     assert.equal((validCLI.result as { created: number }).created, 1); assert.equal(posts.length, count + 1); allowed++;

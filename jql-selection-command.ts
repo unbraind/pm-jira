@@ -1,5 +1,5 @@
 /** Portable command adapter; the pm host owns parsing, output and refusal exits. */
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { readContractJson } from "./contract-file.ts";
 import { resolve } from "node:path";
 import { parseJiraOptions } from "./option-boundary.ts";
 import type { ExtensionApi } from "@unbrained/pm-cli/sdk/authoring";
@@ -10,26 +10,20 @@ const MAX_BYTES = 8 * 1024 * 1024;
 
 /** Read at most 8 MiB plus one byte from a regular file, even if it grows. */
 function readSnapshot(file: string): { value: unknown } | JqlSelectionRefusal {
-  let fd: number;
-  try { fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK); }
-  catch { return jqlSelectionRefusal("input_read", "Supply readable before/after JSON files; no tracker or Jira writes were attempted."); }
-  let failure: JqlSelectionRefusal;
-  try {
-    if (!fstatSync(fd).isFile()) return jqlSelectionRefusal("input_read", "Supply regular JSON snapshot files, not directories or devices.");
-    const buffer = Buffer.alloc(MAX_BYTES + 1);
-    let bytes = 0;
-    while (bytes < buffer.length) {
-      const count = readSync(fd, buffer, bytes, buffer.length - bytes, null);
-      if (count === 0) break;
-      bytes += count;
-    }
-    if (bytes > MAX_BYTES) return jqlSelectionRefusal("snapshot_limit", "Supply complete JSON snapshots of at most 8 MiB each; narrow the synchronized scope instead of truncating it.");
-    try { return { value: JSON.parse(buffer.subarray(0, bytes).toString("utf8")) as unknown }; }
-    catch { return jqlSelectionRefusal("input_json", "Supply valid JSON selection snapshots; do not use clipped command output or TOON as input."); }
-  } catch {
-    failure = jqlSelectionRefusal("input_read", "Restore readable regular snapshot files and retry; no comparison was inferred.");
-  } finally { closeSync(fd); }
-  return failure;
+  const result = readContractJson(file, MAX_BYTES);
+  if (!("error" in result)) return result;
+  switch (result.error) {
+    case "open":
+      return jqlSelectionRefusal("input_read", "Supply readable before/after JSON files; no tracker or Jira writes were attempted.");
+    case "not_regular":
+      return jqlSelectionRefusal("input_read", "Supply regular JSON snapshot files, not directories or devices.");
+    case "limit":
+      return jqlSelectionRefusal("snapshot_limit", "Supply complete JSON snapshots of at most 8 MiB each; narrow the synchronized scope instead of truncating it.");
+    case "json":
+      return jqlSelectionRefusal("input_json", "Supply valid JSON selection snapshots; do not use clipped command output or TOON as input.");
+    case "read":
+      return jqlSelectionRefusal("input_read", "Restore readable regular snapshot files and retry; no comparison was inferred.");
+  }
 }
 
 /** Load two explicit files relative to the caller, with no implicit tracker or git read. */

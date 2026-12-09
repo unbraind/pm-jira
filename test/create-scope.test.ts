@@ -1,18 +1,15 @@
+import { PM_BIN, initFixture, jiraHarness, readRequestBody, readFixtureItems, scratchDir, startFixtureServer, trustedFixtureCertificate, useFixtureCredentials } from "./support/runtime.ts";
 import { testDepth } from "./support/depth.ts";
 /** Target identity is invariant under every contract/native field overlay and published entry point. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { once } from "node:events";
 import https from "node:https";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, symlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { generate } from "selfsigned";
-import { PmClient, listAllComplete, isPmCliExpectedError } from "@unbrained/pm-cli/sdk";
-import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
-import extension, { buildExportPlan, buildJiraCreateBody, previewJiraCreate, previewJiraExport, runExportPush } from "../index.ts";
+import { PmClient, isPmCliExpectedError } from "@unbrained/pm-cli/sdk";
+import extension, { buildExportPlan, buildJiraCreateBody, previewJiraExport, runExportPush } from "../index.ts";
 import { createPreviewRefusal } from "../create-preview.ts";
 import type { JiraCreatePreviewInput, JiraCreateSources, JiraCreateRefusal } from "../index.ts";
 
@@ -66,23 +63,22 @@ test("every create refusal fulfills the same row contract as ready/incomplete re
 });
 
 test("seed 0x53434f50: scope mismatches never reach recording Jira; matching scopes preserve digests", async t => {
-  const root = mkdtempSync(join(tmpdir(), "jira-scope-")); t.after(() => rmSync(root, { recursive: true, force: true }));
-  const cli = resolve("node_modules/@unbrained/pm-cli/dist/cli.js");
+  const root = scratchDir(t, "jira-scope-");
+  const cli = PM_BIN;
   const childEnv = { ...process.env, HOME: join(root, "home"), GIT_CEILING_DIRECTORIES: dirname(root), JIRA_EMAIL: "fixture@example.invalid", JIRA_API_TOKEN: "synthetic" };
-  execFileSync(process.execPath, [cli, "--path", root, "init", "fixture"], { env: childEnv, stdio: "pipe" });
+  initFixture(root, childEnv);
   const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true, author: "scope-fixture" });
   await client.create({ title: "Fixture", type: "Bug", status: "open" });
-  const before = (await listAllComplete({ includeBody: true }, { pmRoot: root, cwd: root, noExtensions: true })).items;
-  const { cert, private: key } = await generate([{ name: "commonName", value: "localhost" }], { keyType: "ec", algorithm: "sha256", extensions: [{ name: "subjectAltName", altNames: [{ type: 7, ip: "127.0.0.1" }] }] });
-  const previousCa = https.globalAgent.options.ca; https.globalAgent.options.ca = cert; t.after(() => { https.globalAgent.options.ca = previousCa; });
+  const before = await readFixtureItems(root);
+  const { cert, private: key } = await trustedFixtureCertificate(t);
   const calls: string[] = []; const bodies: string[] = [];
   const server = https.createServer({ cert, key }, (request, response) => {
-    calls.push(request.method!); let body = ""; request.on("data", data => { body += String(data); }); request.on("end", () => {
+    calls.push(request.method!);
+    readRequestBody(request, body => {
       bodies.push(body); response.statusCode = 201; response.setHeader("Connection", "close"); response.end('{"key":"DEMO-1"}');
     });
   });
-  server.listen(0, "127.0.0.1"); await once(server, "listening"); t.after(async () => { server.closeAllConnections(); server.close(); await once(server, "close"); });
-  const address = server.address(); assert.ok(address && typeof address === "object"); const host = `https://127.0.0.1:${address.port}`;
+  const host = await startFixtureServer(t, server);
   let seed = 0x53434f50; const next = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return seed >>> 0; };
   const covered = new Set<string>();
   for (let sequence = 0; sequence < testDepth(512); sequence++) {
@@ -108,10 +104,8 @@ test("seed 0x53434f50: scope mismatches never reach recording Jira; matching sco
   assert.equal(covered.size, 6);
   const file = join(root, "create.json"); const input = contract(); input.mappedFields = { project: { key: "DEMO" }, issuetype: { name: "Task" } };
   writeFileSync(file, JSON.stringify(input));
-  const saved = { JIRA_EMAIL: process.env.JIRA_EMAIL, JIRA_API_TOKEN: process.env.JIRA_API_TOKEN };
-  process.env.JIRA_EMAIL = "fixture@example.invalid"; process.env.JIRA_API_TOKEN = "synthetic";
-  t.after(() => { for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
-  const harness = await createExtensionTestHarness(extension, { name: "pm-jira", capabilities: ["commands", "schema", "importers", "hooks", "preflight"] });
+  useFixtureCredentials(t);
+  const harness = await jiraHarness(extension);
   const prior = calls.length;
   await assert.rejects(harness.runExporter({ exporter: "jira", pmRoot: root, options: { host, project: "OTHER", rich: true, push: true, "create-contract": file } }), error => isPmCliExpectedError(error) && error.code === "scope_mismatch");
   assert.equal(calls.length, prior);
@@ -148,6 +142,6 @@ console.log('packed scope refused');`);
     assert.equal(exported.status, 2, exported.stdout + exported.stderr); assert.match(exported.stdout + exported.stderr, /scope differs/);
   }
   assert.equal(calls.length, prior);
-  assert.deepEqual((await listAllComplete({ includeBody: true }, { pmRoot: root, cwd: root, noExtensions: true })).items, before);
+  assert.deepEqual(await readFixtureItems(root), before);
   t.diagnostic(`${testDepth(512)} mismatched targets refused with zero HTTP; ${testDepth(512)} matching digest-equal POSTs; 90 whole-layer cases; registered SDK, packed Node/Bun and installed JSON/TOON refusal paths; SDK state unchanged`);
 });

@@ -1,13 +1,12 @@
 /** Jira Cloud cursor contracts exercised through a real TLS server and PM store. */
+import { PM_BIN, initFixture, startFixtureServer, trustedFixtureCertificate, useFixtureCredentials } from "./support/runtime.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import https from "node:https";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
-import { generate } from "selfsigned";
 import { runImport, type JiraIssue } from "../index.ts";
 
 /** Minimal synthetic issues; no provider or hosted tenant data enters these tests. */
@@ -26,22 +25,9 @@ test("Cloud dry-run uses enhanced search without an offset", async () => {
 
 test("HTTPS cursor traversal imports once and refuses incomplete page chains before writes", async t => {
   const dir = mkdtempSync(join(tmpdir(), "pm-jira-cloud-"));
-  const originalCa = https.globalAgent.options.ca;
-  const credentials = { JIRA_EMAIL: process.env.JIRA_EMAIL, JIRA_API_TOKEN: process.env.JIRA_API_TOKEN };
-  process.env.JIRA_EMAIL = "fixture@example.invalid";
-  process.env.JIRA_API_TOKEN = "synthetic";
-  t.after(() => {
-    for (const [key, value] of Object.entries(credentials)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
-  t.after(() => { https.globalAgent.options.ca = originalCa; rmSync(dir, { recursive: true, force: true }); });
-  const { cert, private: key } = await generate([{ name: "commonName", value: "localhost" }], {
-    keyType: "ec", algorithm: "sha256",
-    extensions: [{ name: "subjectAltName", altNames: [{ type: 7, ip: "127.0.0.1" }] }],
-  });
-  https.globalAgent.options.ca = cert;
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  useFixtureCredentials(t);
+  const { cert, private: key } = await trustedFixtureCertificate(t);
   let pages: unknown[] = [];
   const requests: URL[] = [];
   const server = https.createServer({ key, cert }, (req, res) => {
@@ -54,13 +40,8 @@ test("HTTPS cursor traversal imports once and refuses incomplete page chains bef
     res.setHeader("Connection", "close");
     res.end(JSON.stringify(pages.shift()));
   });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(async () => { server.closeAllConnections(); server.close(); await once(server, "close"); });
-  const address = server.address();
-  assert.ok(address && typeof address === "object");
-  const host = `https://127.0.0.1:${address.port}`;
-  const cli = resolve("node_modules/@unbrained/pm-cli/dist/cli.js");
+  const host = await startFixtureServer(t, server);
+  const cli = PM_BIN;
   const options = { project: "ONE", host };
   const cases = [
     { name: "bounded empty pagination", pages: Array.from({ length: 1000 }, (_, n) => ({ isLast: false, issues: [], nextPageToken: String(n) })), count: 0, error: /exceeded 1000 pages/ },
@@ -86,7 +67,7 @@ test("HTTPS cursor traversal imports once and refuses incomplete page chains bef
   ];
   for (const scenario of cases) await t.test(scenario.name, async () => {
     const root = mkdtempSync(join(dir, "tracker-"));
-    execFileSync(process.execPath, [cli, "--path", root, "init", "fixture"], { stdio: "pipe" });
+    initFixture(root);
     pages = [...scenario.pages]; requests.length = 0;
     const importing = runImport({ ...options, "max-results": "limit" in scenario ? scenario.limit : 500 }, root, { atomic: true });
     if (scenario.error !== undefined) await assert.rejects(importing, scenario.error);

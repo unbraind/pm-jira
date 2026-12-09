@@ -1,4 +1,5 @@
 /** Strict, offline Jira create-contract compilation. No tracker or network mutations. */
+import { dense, keys, payloadText } from "./contract-values.ts";
 import { createHash } from "node:crypto";
 
 /** Supported Jira create value shapes; unsupported schemas must be adapted explicitly. */
@@ -100,10 +101,6 @@ export function createPreviewRefusal(code: JiraCreateRefusal["code"]): JiraCreat
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 }
-/** Bound payload text without imposing required-field completeness. */
-function payloadText(value: unknown, max: number): value is string {
-  return typeof value === "string" && value.length <= max && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value);
-}
 /** Require meaningful metadata identifiers and nonempty scalar choices. */
 function text(value: unknown, max: number): value is string {
   return payloadText(value, max) && value.trim().length > 0;
@@ -111,14 +108,6 @@ function text(value: unknown, max: number): value is string {
 /** Empty payload inputs are interpreted using required metadata, never CLI option rules. */
 function emptyValue(value: JiraCreateValue): boolean {
   return value === undefined || value === null || (typeof value === "string" && value.trim().length === 0) || (Array.isArray(value) && value.length === 0);
-}
-/** Require exact object keys at the one public input boundary. */
-function keys(value: Record<string, unknown>, required: string[], optional: string[] = []): boolean {
-  return required.every(key => Object.hasOwn(value, key)) && Object.keys(value).every(key => required.includes(key) || optional.includes(key));
-}
-/** Validate dense, bounded JSON arrays without Array.every's sparse-array shortcut. */
-function dense(value: unknown, max: number): value is unknown[] {
-  return Array.isArray(value) && value.length <= max && Object.keys(value).length === value.length && Array.from({ length: value.length }, (_, i) => Object.hasOwn(value, i)).every(Boolean);
 }
 /** Validate a scalar using the declared Jira contract type. Numbers use the documented safe domain. */
 function scalar(value: unknown, type: string): boolean {

@@ -15,15 +15,19 @@
  * its declarations. The package's own tests import this module directly.
  */
 
+import type * as PmSdk from "@unbrained/pm-cli/sdk";
+
+/** The namespace resolved by the peer SDK loader. */
+export type PmSdkModule = typeof PmSdk;
+
 /** Default loader for the peer SDK, shared by expected errors, ordinary creates and atomic imports. */
-const defaultImportPmSdk = (): Promise<typeof import("@unbrained/pm-cli/sdk")> =>
-  import("@unbrained/pm-cli/sdk");
+function defaultImportPmSdk(): Promise<PmSdkModule> {
+  // eslint-disable-next-line no-restricted-syntax -- The lazy peer loader preserves SDK resolution diagnostics and the loader seam.
+  return import("@unbrained/pm-cli/sdk");
+}
 
 /** The loader in effect. Production always uses {@link defaultImportPmSdk}. */
-let importer: () => Promise<typeof import("@unbrained/pm-cli/sdk")> = defaultImportPmSdk;
-
-/** The resolved SDK module, or a rejection recorded for the rest of the process. */
-export type PmSdkModule = Awaited<ReturnType<typeof defaultImportPmSdk>>;
+let importer: () => Promise<PmSdkModule> = defaultImportPmSdk;
 
 /**
  * Load the pm SDK through the loader currently in effect.

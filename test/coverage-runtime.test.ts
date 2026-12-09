@@ -1,4 +1,7 @@
-import { isPmCliExpectedError } from "@unbrained/pm-cli/sdk";
+import * as floor from "pm-jira-sdk-floor-fixture/sdk";
+import { captureConsoleErrors, freshTracker, itemCount, jiraHarnessFactory } from "./support/runtime.ts";
+import { fakeIssue } from "./support/import-issue.ts";
+import { create, commitItemMutations, WorkspaceTransactionInterruptedError, isPmCliExpectedError } from "@unbrained/pm-cli/sdk";
 /**
  * Runtime coverage for HTTP, spawn, command, importer, exporter, and atomic
  * resolution paths that the pure suite cannot reach.
@@ -8,7 +11,6 @@ import { isPmCliExpectedError } from "@unbrained/pm-cli/sdk";
  */
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import https from "node:https";
@@ -17,7 +19,6 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import type { IncomingMessage, RequestOptions } from "node:http";
 
-import { createExtensionTestHarness, type ExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
 import type { OnWriteHookContext, PreflightOverrideContext } from "@unbrained/pm-cli/sdk/authoring";
 
 import extension, {
@@ -61,49 +62,9 @@ function commitResult(
   };
 }
 
-// Use the pinned test CLI even when a linked-test runner rewrites PATH.
-const PM_BIN = path.resolve("node_modules/@unbrained/pm-cli/dist/cli.js");
-const PM_SPAWN_OPTS = { encoding: "utf-8" as const };
-
-function fakeIssue(key: string, summary: string, statusName = "To Do"): JiraIssue {
-  return {
-    key,
-    fields: {
-      summary,
-      description: null,
-      status: { name: statusName, statusCategory: { key: statusName === "Done" ? "done" : "new" } },
-      priority: { name: "Medium" },
-      labels: ["backend"],
-      components: [],
-      assignee: null,
-      duedate: null,
-      fixVersions: [],
-      issuetype: { name: "Task" },
-      customfield_10020: null,
-    },
-  };
-}
 
 function issueJson(issue: JiraIssue): Record<string, unknown> {
   return issue as unknown as Record<string, unknown>;
-}
-
-function freshTracker(): string {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-jira-cov-"));
-  try {
-    const init = spawnSync(process.execPath, [PM_BIN, "--path", root, "init", "test"], PM_SPAWN_OPTS);
-    assert.equal(init.status, 0, `pm init failed: ${init.error?.message ?? init.stderr}`);
-    return root;
-  } catch (err) {
-    fs.rmSync(root, { recursive: true, force: true });
-    throw err;
-  }
-}
-
-function itemCount(root: string): number {
-  const listed = spawnSync(process.execPath, [PM_BIN, "--path", root, "list", "--json"], PM_SPAWN_OPTS);
-  assert.equal(listed.status, 0, `pm list failed: ${listed.error?.message ?? listed.stderr}`);
-  return JSON.parse(listed.stdout).items.length;
 }
 
 function withEnv(updates: Record<string, string | undefined>, fn: () => Promise<void>): Promise<void> {
@@ -129,11 +90,10 @@ async function withTrackerItems(
   items: { id: string; title: string; description?: string }[],
   fn: (root: string) => Promise<void>,
 ): Promise<void> {
-  const root = freshTracker();
+  const root = freshTracker("pm-jira-cov-");
   try {
-    const sdk = await import("@unbrained/pm-cli/sdk");
     for (const item of items) {
-      await sdk.create({
+      await create({
         title: item.title, id: item.id, type: "Task", description: item.description,
         createMode: "progressive", allowDuplicate: true,
       }, { pmRoot: root, cwd: root, noExtensions: true });
@@ -233,18 +193,7 @@ const JIRA_ENV = {
   JIRA_API_TOKEN: "tok",
 };
 
-let harness: ExtensionTestHarness | undefined;
-
-async function getHarness(): Promise<ExtensionTestHarness> {
-  if (!harness) {
-    harness = await createExtensionTestHarness(extension, {
-      name: "pm-jira",
-      capabilities: ["commands", "schema", "importers", "hooks", "preflight"],
-    });
-    assert.deepEqual(harness.activation.failed, [], "activation must not fail");
-  }
-  return harness;
-}
+const getHarness = jiraHarnessFactory(extension);
 
 function preflightContext(command: string, options: Record<string, unknown> = {}): PreflightOverrideContext {
   return {
@@ -308,7 +257,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
   });
 
   test("importJiraAtomic refuses a missing SDK at the complete read before writes, and settings fallback", async () => {
-    const root = freshTracker();
+    const root = freshTracker("pm-jira-cov-");
     try {
       swapPmSdkImporter(async () => {
         throw "sdk-gone";
@@ -373,7 +322,6 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
   });
 
   test("the published minimum peer retains its explicitly weaker filesystem replay", async () => {
-    const floor = await import("pm-jira-sdk-floor-fixture/sdk");
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "jira-floor-"));
     const client = new floor.PmClient({ pmRoot: root, cwd: root, noExtensions: true });
     const options = { project: "PROJ", host: "https://example.invalid" };
@@ -402,12 +350,8 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
   });
 
   test("non-atomic import creates items, notes extras, filters status, and reports a failed create", async () => {
-    const root = freshTracker();
-    const errors: string[] = [];
-    const origError = console.error;
-    console.error = (...args: unknown[]) => {
-      errors.push(args.map(String).join(" "));
-    };
+    const root = freshTracker("pm-jira-cov-");
+    const { lines: errors, restore: restoreErrors } = captureConsoleErrors();
     try {
       const extras = fakeIssue("PROJ-1", "Has extras");
       extras.fields.attachment = [{}, {}];
@@ -423,7 +367,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
       assert.ok(errors.some((line) => /Interpreting --status "wip"/.test(line)));
       assert.ok(errors.some((line) => /Filtered to 0 issues/.test(line)));
 
-      const jiraStatusRoot = freshTracker();
+      const jiraStatusRoot = freshTracker("pm-jira-cov-");
       try {
         const jiraStatus = (await runImport(
           { jql: "key = PROJ-9", status: "Code Review" },
@@ -463,7 +407,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
         fs.rmSync(dead, { recursive: true, force: true });
       }
     } finally {
-      console.error = origError;
+      restoreErrors();
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
@@ -511,7 +455,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
     ];
     await withHttpsMock(() => pages.shift() ?? { statusCode: 200, body: JSON.stringify({ isLast: true, issues: [] }) }, async () => {
       await withEnv(JIRA_ENV, async () => {
-        const root = freshTracker();
+        const root = freshTracker("pm-jira-cov-");
         try {
           const res = (await runImport({ project: "PROJ", "max-results": 2 }, root)) as { imported: number };
           assert.equal(res.imported, 2);
@@ -521,79 +465,38 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
       });
     });
 
-    await withHttpsMock(() => ({ statusCode: 200, body: JSON.stringify({ isLast: true, issues: [] }) }), async () => {
-      await withEnv(JIRA_ENV, async () => {
-        const root = freshTracker();
-        try {
-          const res = (await runImport({ project: "PROJ" }, root)) as { imported: number };
-          assert.equal(res.imported, 0);
-        } finally {
-          fs.rmSync(root, { recursive: true, force: true });
-        }
+    for (const statusCode of [200, undefined]) {
+      await withHttpsMock(() => ({ statusCode, body: JSON.stringify({ isLast: true, issues: [] }) }), async () => {
+        await withEnv(JIRA_ENV, async () => {
+          const root = freshTracker("pm-jira-cov-");
+          try {
+            const res = (await runImport({ project: "PROJ" }, root)) as { imported: number };
+            assert.equal(res.imported, 0);
+          } finally {
+            fs.rmSync(root, { recursive: true, force: true });
+          }
+        });
       });
-    });
+    }
 
-    await withHttpsMock(() => ({ statusCode: 401, body: "nope" }), async () => {
-      await withEnv(JIRA_ENV, async () => {
-        await assert.rejects(
-          () => runImport({ project: "PROJ" }, "."),
-          (err: unknown) => {
-            assert.ok(isPmCliExpectedError(err));
-            assert.equal(err.exitCode, EXIT_CODE.USAGE);
-            assert.match(err.message, /authentication failed/);
-            return true;
-          },
-        );
-      });
-    });
+    for (const [response, code, message] of [
+      [{ statusCode: 401, body: "nope" }, EXIT_CODE.USAGE, /authentication failed/],
+      [{ statusCode: 404, body: "missing" }, EXIT_CODE.NOT_FOUND, undefined],
+      [{ timeout: true }, EXIT_CODE.GENERIC_FAILURE, /timed out/],
+    ] as const) {
+      await withHttpsMock(() => response, () => withEnv(JIRA_ENV, async () => {
+        await assert.rejects(() => runImport({ project: "PROJ" }, "."), (error: unknown) => {
+          assert.ok(isPmCliExpectedError(error));
+          assert.equal(error.exitCode, code);
+          if (message) assert.match(error.message, message);
+          return true;
+        });
+      }));
+    }
 
-    await withHttpsMock(() => ({ statusCode: 404, body: "missing" }), async () => {
-      await withEnv(JIRA_ENV, async () => {
-        await assert.rejects(
-          () => runImport({ project: "PROJ" }, "."),
-          (err: unknown) => {
-            assert.ok(isPmCliExpectedError(err));
-            assert.equal(err.exitCode, EXIT_CODE.NOT_FOUND);
-            return true;
-          },
-        );
-      });
-    });
-
-    await withHttpsMock(() => ({ timeout: true }), async () => {
-      await withEnv(JIRA_ENV, async () => {
-        await assert.rejects(
-          () => runImport({ project: "PROJ" }, "."),
-          (err: unknown) => {
-            assert.ok(isPmCliExpectedError(err));
-            assert.equal(err.exitCode, EXIT_CODE.GENERIC_FAILURE);
-            assert.match(err.message, /timed out/);
-            return true;
-          },
-        );
-      });
-    });
-
-    await withHttpsMock(() => ({ error: new Error("ECONNREFUSED") }), async () => {
-      await withEnv(JIRA_ENV, async () => {
-        await assert.rejects(
-          () => runImport({ project: "PROJ" }, "."),
-          /ECONNREFUSED/,
-        );
-      });
-    });
-
-    await withHttpsMock(() => ({ statusCode: undefined, body: JSON.stringify({ isLast: true, issues: [] }) }), async () => {
-      await withEnv(JIRA_ENV, async () => {
-        const root = freshTracker();
-        try {
-          const res = (await runImport({ project: "PROJ" }, root)) as { imported: number };
-          assert.equal(res.imported, 0);
-        } finally {
-          fs.rmSync(root, { recursive: true, force: true });
-        }
-      });
-    });
+    await withHttpsMock(() => ({ error: new Error("ECONNREFUSED") }), () => withEnv(JIRA_ENV, async () => {
+      await assert.rejects(() => runImport({ project: "PROJ" }, "."), /ECONNREFUSED/);
+    }));
   });
 
   test("runExportPush default HTTP layer posts, puts, times out, and isolates non-Error throws", async () => {
@@ -663,11 +566,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
     assert.equal(stringThrows.failures[0]?.message, "create-string");
     assert.equal(stringThrows.failures[1]?.message, "update-string");
 
-    const cap: string[] = [];
-    const origError = console.error;
-    console.error = (message: string) => {
-      cap.push(message);
-    };
+    const { lines: cap, restore: restoreErrors } = captureConsoleErrors();
     try {
       const malformed = {
         baseUrl: "https://example.atlassian.net",
@@ -697,7 +596,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
       assert.match(result.failures[0]?.ref ?? "", /\/issue$/);
       assert.equal(result.failures[1]?.ref, "https://example.atlassian.net/rest/api/3/issue/X-1");
     } finally {
-      console.error = origError;
+      restoreErrors();
     }
     assert.ok(cap.some((line) => /Failed to create/.test(line)));
   });
@@ -724,7 +623,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
       statusCode: 200,
       body: JSON.stringify({ isLast: true, issues: [issueJson(extras)] }),
     }));
-    const root = freshTracker();
+    const root = freshTracker("pm-jira-cov-");
     try {
       const { result } = await ext.runImporter({
         importer: "jira-sync",
@@ -749,7 +648,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
       statusCode: 200,
       body: JSON.stringify({ isLast: true, issues: [issueJson(fakeIssue("PROJ-2", "Plain"))] }),
     }));
-    const plainRoot = freshTracker();
+    const plainRoot = freshTracker("pm-jira-cov-");
     try {
       await withEnv(JIRA_ENV, async () => {
         const { result } = await ext.runImporter({
@@ -808,11 +707,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
 
   test("jira validate prints a human summary and returns diagnostics in json mode", async () => {
     const ext = await getHarness();
-    const errors: string[] = [];
-    const origError = console.error;
-    console.error = (...args: unknown[]) => {
-      errors.push(args.map(String).join(" "));
-    };
+    const { lines: errors, restore: restoreErrors } = captureConsoleErrors();
     try {
       await withEnv(
         { JIRA_BASE_URL: undefined, JIRA_EMAIL: undefined, JIRA_API_TOKEN: undefined },
@@ -853,7 +748,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
         assert.ok(errors.some((line) => /host: opt\.atlassian\.net/.test(line)));
       });
     } finally {
-      console.error = origError;
+      restoreErrors();
     }
   });
 
@@ -868,11 +763,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
       });
     }
     await withTrackerItems(items, async (root) => {
-      const errors: string[] = [];
-      const origError = console.error;
-      console.error = (...args: unknown[]) => {
-        errors.push(args.map(String).join(" "));
-      };
+      const { lines: errors, restore: restoreErrors } = captureConsoleErrors();
       try {
         const { result } = await ext.runExporter({
           exporter: "jira",
@@ -894,7 +785,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
         });
         assert.ok(errors.some((line) => /skip — pass --update-existing/.test(line) || /SKIP PUT/.test(line)));
       } finally {
-        console.error = origError;
+        restoreErrors();
       }
     });
   });
@@ -1030,16 +921,11 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
   });
 
   test("atomic recovered singular item wording and injected issues with env base URL", async () => {
-    const errors: string[] = [];
-    const origError = console.error;
-    console.error = (...args: unknown[]) => {
-      errors.push(args.map(String).join(" "));
-    };
+    const { lines: errors, restore: restoreErrors } = captureConsoleErrors();
     try {
-      const root = freshTracker();
+      const root = freshTracker("pm-jira-cov-");
       try {
         await withEnv({ JIRA_BASE_URL: "https://seam.atlassian.net" }, async () => {
-          const { commitItemMutations, WorkspaceTransactionInterruptedError } = await import("@unbrained/pm-cli/sdk");
           const issues = [fakeIssue("PROJ-1", "First"), fakeIssue("PROJ-2", "Second")];
           await assert.rejects(runImport({ project: "PROJ" }, root, {
             atomic: true, issues,
@@ -1054,7 +940,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
         fs.rmSync(root, { recursive: true, force: true });
       }
     } finally {
-      console.error = origError;
+      restoreErrors();
     }
   });
 

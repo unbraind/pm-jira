@@ -15,7 +15,10 @@
  * its declarations. The package's own tests import this module directly.
  */
 /** Default loader for the peer SDK, shared by expected errors, ordinary creates and atomic imports. */
-const defaultImportPmSdk = () => import("@unbrained/pm-cli/sdk");
+function defaultImportPmSdk() {
+    // eslint-disable-next-line no-restricted-syntax -- The lazy peer loader preserves SDK resolution diagnostics and the loader seam.
+    return import("@unbrained/pm-cli/sdk");
+}
 /** The loader in effect. Production always uses {@link defaultImportPmSdk}. */
 let importer = defaultImportPmSdk;
 /**

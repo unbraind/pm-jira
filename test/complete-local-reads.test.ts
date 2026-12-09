@@ -1,4 +1,3 @@
-import { isPmCliExpectedError } from "@unbrained/pm-cli/sdk";
 /** Real SDK/tracker regressions for complete reads; no SDK replacement or mock. */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -7,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
 import {
-  createHistoryEntry, emptyImportedDocument, getHistoryPath, getItemPath, listAllComplete,
+  isPmCliExpectedError, createHistoryEntry, emptyImportedDocument, getHistoryPath, getItemPath, listAllComplete,
   nowIso, serializeItemDocument, writeFileAtomic, commitItemMutations, WorkspaceTransactionInterruptedError,
 } from "@unbrained/pm-cli/sdk";
 import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
