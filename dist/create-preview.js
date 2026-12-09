@@ -1,4 +1,5 @@
 /** Strict, offline Jira create-contract compilation. No tracker or network mutations. */
+import { dense, keys, payloadText } from "./contract-values.js";
 import { createHash } from "node:crypto";
 /** Create a bounded refusal without reflecting untrusted input. */
 export function createPreviewRefusal(code) {
@@ -14,10 +15,6 @@ export function createPreviewRefusal(code) {
 function record(value) {
     return value !== null && typeof value === "object" && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 }
-/** Bound payload text without imposing required-field completeness. */
-function payloadText(value, max) {
-    return typeof value === "string" && value.length <= max && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value);
-}
 /** Require meaningful metadata identifiers and nonempty scalar choices. */
 function text(value, max) {
     return payloadText(value, max) && value.trim().length > 0;
@@ -25,14 +22,6 @@ function text(value, max) {
 /** Empty payload inputs are interpreted using required metadata, never CLI option rules. */
 function emptyValue(value) {
     return value === undefined || value === null || (typeof value === "string" && value.trim().length === 0) || (Array.isArray(value) && value.length === 0);
-}
-/** Require exact object keys at the one public input boundary. */
-function keys(value, required, optional = []) {
-    return required.every(key => Object.hasOwn(value, key)) && Object.keys(value).every(key => required.includes(key) || optional.includes(key));
-}
-/** Validate dense, bounded JSON arrays without Array.every's sparse-array shortcut. */
-function dense(value, max) {
-    return Array.isArray(value) && value.length <= max && Object.keys(value).length === value.length && Array.from({ length: value.length }, (_, i) => Object.hasOwn(value, i)).every(Boolean);
 }
 /** Validate a scalar using the declared Jira contract type. Numbers use the documented safe domain. */
 function scalar(value, type) {

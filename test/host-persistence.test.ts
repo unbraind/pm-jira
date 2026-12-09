@@ -1,4 +1,5 @@
 /** Exercise the registered Jira workflows inside a real host SDK invocation. */
+import { JIRA_FIXTURE_CREDENTIALS, useFixtureCredentials } from "./support/runtime.ts";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -71,18 +72,13 @@ test("registered Jira workflows retain the active workspace and author", async t
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  t.after(() => new Promise<void>(done => server.close(() => done())));
+  t.after(() => new Promise<void>(done => { server.close(() => done()); }));
   const address = server.address();
   assert.ok(address && typeof address === "object");
   const host = `https://127.0.0.1:${address.port}`;
   const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
   const legacySection = readme.split(/^### Legacy importer: /m)[1]?.split(/^## /m)[0];
-  const credentials = { JIRA_EMAIL: "fixture@example.invalid", JIRA_API_TOKEN: "synthetic" };
-  for (const [name, value] of Object.entries(credentials)) {
-    const previous = process.env[name];
-    process.env[name] = value;
-    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
-  }
+  useFixtureCredentials(t);
 
   for (const [i, command] of ["jira sync", "jira import", "jira-sync import", "jira import", "jira sync"].entries()) {
     const atomic = i >= 3;
@@ -200,7 +196,7 @@ test("registered Jira workflows retain the active workspace and author", async t
       assert.throws(() => extractJiraKey(oldMarker), refuses);
       assert.throws(() => itemToJiraPayload({ title: "Plan", description: oldMarker }), refuses);
       assert.throws(() => buildExportPlan([{ title: "Plan", body: `Jira ONE-1: https://example.invalid/browse/ONE-1\n${oldMarker}` }], "https://example.invalid"), refuses);
-      assert.throws(() => resolveCreds({}, { ...credentials, JIRA_BASE_URL: host }), refuses);
+      assert.throws(() => resolveCreds({}, { ...JIRA_FIXTURE_CREDENTIALS, JIRA_BASE_URL: host }), refuses);
       await assert.rejects(runImport({ project: "ONE", host }, pmRoot, { issues: [] }), refuses);
       await assert.rejects(runExportPush({ ...safePlan, entries: [
         safePlan.entries[0]!, { ...safePlan.entries[0]!, endpoint: host },

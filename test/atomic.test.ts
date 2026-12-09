@@ -1,10 +1,10 @@
-import { isPmCliExpectedError, type PmCliExpectedError } from "@unbrained/pm-cli/sdk";
+import { PM_BIN, PM_SPAWN_OPTS, freshTracker, itemCount } from "./support/runtime.ts";
+import { fakeIssue } from "./support/import-issue.ts";
+import { commitItemMutations, readSettings, normalizeItemId, isPmCliExpectedError, type PmCliExpectedError, type CommitItemMutationsOptions } from "@unbrained/pm-cli/sdk";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
 import {
   runImport,
@@ -13,68 +13,16 @@ import {
   resolveCommitItemMutations,
   EXIT_CODE,
 } from "../index.ts";
-import type { JiraIssue } from "../index.ts";
+import type { IssueToItem } from "../index.ts";
 
-// Use the pinned test CLI even when a linked-test runner rewrites PATH.
-const PM_BIN = path.resolve("node_modules/@unbrained/pm-cli/dist/cli.js");
-const PM_SPAWN_OPTS = { encoding: "utf-8" as const };
 
 /** Resolve the real SDK helpers from the installed @unbrained/pm-cli (>=2026.7.20). */
 async function realSdk() {
-  const mod = await import("@unbrained/pm-cli/sdk");
   return {
-    commitItemMutations: mod.commitItemMutations!,
-    readSettings: mod.readSettings!,
-    normalizeItemId: mod.normalizeItemId!,
+    commitItemMutations: commitItemMutations,
+    readSettings: readSettings,
+    normalizeItemId: normalizeItemId,
   };
-}
-
-/** Build a minimal but well-formed JiraIssue fixture for the atomic tests. */
-function fakeIssue(key: string, summary: string, statusName = "To Do"): JiraIssue {
-  return {
-    key,
-    fields: {
-      summary,
-      description: null,
-      status: { name: statusName, statusCategory: { key: statusName === "Done" ? "done" : "new" } },
-      priority: { name: "Medium" },
-      labels: ["backend"],
-      components: [],
-      assignee: null,
-      duedate: null,
-      fixVersions: [],
-      issuetype: { name: "Task" },
-      customfield_10020: null,
-    },
-  } as unknown as JiraIssue;
-}
-
-/** Create a throwaway pm tracker at a temp path and return its .agents/pm root. */
-function freshTracker(): string {
-  // pm inits the tracker AT the given path directly (not <dir>/.agents/pm),
-  // so the tracker root IS the temp dir. Using <dir>/.agents/pm would point at
-  // an uninitialized path and pm would walk up to the nearest real tracker.
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pm-jira-atomic-"));
-  // Clean up the temp dir if any setup step throws, so a setup failure never
-  // leaks a workspace directory.
-  try {
-    const init = spawnSync(process.execPath, [PM_BIN, "--path", root, "init", "test"], PM_SPAWN_OPTS);
-    assert.strictEqual(init.status, 0, `pm init failed: ${init.error?.message ?? init.stderr}`);
-    // Sanity: starts empty.
-    const list = spawnSync(process.execPath, [PM_BIN, "--path", root, "list", "--json"], PM_SPAWN_OPTS);
-    assert.strictEqual(list.status, 0, `pm list failed: ${list.error?.message ?? list.stderr}`);
-    assert.strictEqual(JSON.parse(list.stdout).items.length, 0, "fresh tracker must be empty");
-    return root;
-  } catch (err) {
-    fs.rmSync(root, { recursive: true, force: true });
-    throw err;
-  }
-}
-
-function itemCount(root: string): number {
-  const r = spawnSync(process.execPath, [PM_BIN, "--path", root, "list", "--json"], PM_SPAWN_OPTS);
-  assert.strictEqual(r.status, 0, `pm list failed: ${r.error?.message ?? r.stderr}`);
-  return JSON.parse(r.stdout).items.length;
 }
 
 function validateOk(root: string): boolean {
@@ -118,7 +66,7 @@ test("deriveAtomicTransactionId is deterministic from jql + issue keys", () => {
 test("buildAtomicCreateMutation derives stable, unique, prefix-correct, order-independent ids", () => {
   const txId = "jira-import-abcdef123456";
   const normalize = (input: string, prefix: string) => `${prefix}${input}`;
-  const item: import("../index.ts").IssueToItem = {
+  const item: IssueToItem = {
     title: "T", status: "open", priority: 3, type: "Task", body: "", tags: [],
     description: "d", jiraKey: "X-1", jiraUrl: "https://x/X-1",
   };
@@ -144,7 +92,7 @@ test("buildAtomicCreateMutation derives stable, unique, prefix-correct, order-in
 });
 
 test("buildAtomicCreateMutation maps IssueToItem fields to create options", () => {
-  const item: import("../index.ts").IssueToItem = {
+  const item: IssueToItem = {
     title: "[X-1] Thing",
     status: "open",
     priority: 2,
@@ -172,7 +120,7 @@ test("buildAtomicCreateMutation maps IssueToItem fields to create options", () =
 // ---------------------------------------------------------------------------
 
 test("atomic happy path: --atomic creates N items in one transaction", async () => {
-  const root = freshTracker();
+  const root = freshTracker("pm-jira-atomic-", true);
   try {
     const issues = [fakeIssue("PROJ-1", "First"), fakeIssue("PROJ-2", "Second"), fakeIssue("PROJ-3", "Third")];
     const res = (await runImport(
@@ -195,7 +143,7 @@ test("atomic happy path: --atomic creates N items in one transaction", async () 
 });
 
 test("atomic re-import: a certified existing index skips every previously imported issue", async () => {
-  const root = freshTracker();
+  const root = freshTracker("pm-jira-atomic-", true);
   try {
     const issues = [fakeIssue("PROJ-10", "Alpha"), fakeIssue("PROJ-11", "Beta")];
     const first = (await runImport({ project: "PROJ" }, root, { atomic: true, issues })) as {
@@ -220,14 +168,14 @@ test("atomic re-import: a certified existing index skips every previously import
 });
 
 test("atomic rollback: a failing mutation leaves ZERO committed items", async () => {
-  const root = freshTracker();
+  const root = freshTracker("pm-jira-atomic-", true);
   try {
     const sdk = await realSdk();
     // Wrap the real commitItemMutations so the batch contains one mutation
     // whose `type` is rejected by `pm create` (invalid item type). The helper
     // will create the valid ones, fail on the bad one, then compensate (delete)
     // every applied create — leaving the tracker empty.
-    const wrappingCommit = async (opts: import("@unbrained/pm-cli/sdk").CommitItemMutationsOptions) => {
+    const wrappingCommit = async (opts: CommitItemMutationsOptions) => {
       const settings = await sdk.readSettings(opts.pmRoot);
       const badId = sdk.normalizeItemId("jira-tx-brokenfail", settings.id_prefix);
       const broken = [
@@ -267,7 +215,7 @@ test("atomic rollback: a failing mutation leaves ZERO committed items", async ()
 });
 
 test("atomic dry-run commits no transaction (no network, no writes)", async () => {
-  const root = freshTracker();
+  const root = freshTracker("pm-jira-atomic-", true);
   let commitCalled = false;
   try {
     const issues = [fakeIssue("PROJ-30", "Dry run only")];
@@ -295,7 +243,7 @@ test("atomic dry-run commits no transaction (no network, no writes)", async () =
 });
 
 test("atomic --atomic flag is surfaced on the dry-run return", async () => {
-  const root = freshTracker();
+  const root = freshTracker("pm-jira-atomic-", true);
   try {
     const res = (await runImport(
       { "project-key": "DRY", "dry-run": true, atomic: true },
@@ -351,7 +299,7 @@ test("atomic seam: an injected non-function commitItemMutations fails at call ti
   // Distinct from the resolve guard above: when a caller injects a bad
   // commitItemMutations via the TEST SEAM (bypassing resolveCommitItemMutations),
   // the failure surfaces at call time rather than through the upgrade guard.
-  const root = freshTracker();
+  const root = freshTracker("pm-jira-atomic-", true);
   try {
     await assert.rejects(
       async () =>

@@ -1,5 +1,6 @@
 /** Selective, revision-approved ADF evidence. All operations are offline and read-only. */
 import { createHash } from "node:crypto";
+import { dense, keys, payloadText as text } from "./contract-values.ts";
 
 /** Bounded JSON attributes accepted at the source boundary. */
 export type AdfJson = null | boolean | number | string | AdfJson[] | { [key: string]: AdfJson };
@@ -45,12 +46,6 @@ export function adfEvidenceRefusal(code: AdfEvidenceRefusal["code"]): AdfEvidenc
 }
 /** Recognize JSON records without accepting class instances. */
 function record(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === "object" && [Object.prototype, null].includes(Object.getPrototypeOf(value)); }
-/** Enforce exact key inventories at all versioned boundaries. */
-function keys(value: Record<string, unknown>, required: string[], optional: string[] = []): boolean { return required.every(key => Object.hasOwn(value, key)) && Object.keys(value).every(key => required.includes(key) || optional.includes(key)); }
-/** Dense arrays only; sparse inputs must not disappear through Array.every. */
-function dense(value: unknown, max: number): value is unknown[] { return Array.isArray(value) && value.length <= max && Object.keys(value).length === value.length && Array.from({ length: value.length }, (_, i) => Object.hasOwn(value, i)).every(Boolean); }
-/** Text is lossless, including whitespace/CRLF, but excludes control characters. */
-function text(value: unknown, max: number): value is string { return typeof value === "string" && value.length <= max && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value); }
 /** Integer domains are exact and finite. */
 function integer(value: unknown, min: number, max: number): value is number { return Number.isSafeInteger(value) && Number(value) >= min && Number(value) <= max; }
 /** Canonical JSON hashes ignore object insertion order, never text whitespace. */

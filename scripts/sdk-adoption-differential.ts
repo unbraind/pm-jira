@@ -1,15 +1,15 @@
 /** Compare a baseline build and this build using immutable public tracker snapshots and disposable non-git copies. */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { once } from "node:events";
 import https from "node:https";
-import { generate } from "selfsigned";
 import { cp, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { listAllComplete } from "@unbrained/pm-cli/sdk";
-import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
+import * as after from "../dist/index.js";
+import type * as JiraModule from "../index.ts";
+import { captureConsoleErrors, closeFixtureServer, jiraHarness, listenOnLoopback, localhostCertificate, trustFixtureCertificate } from "../test/support/runtime.ts";
 import type { JiraIssue } from "../index.ts";
 
 /** Read one public git tree into a scratch directory without touching the source checkout. */
@@ -46,12 +46,8 @@ const cases: { key: string; options: Record<string, unknown>; issues: JiraIssue[
   { key: "atomic", options: { atomic: true }, issues: [{ key: "SDKDIFF-5", fields: { summary: "Atomic stays atomic",
     status: { name: "To Do", statusCategory: { key: "new" } } } }] },
 ];
-const { cert, private: key } = await generate([{ name: "commonName", value: "localhost" }], {
-  keyType: "ec", algorithm: "sha256",
-  extensions: [{ name: "subjectAltName", altNames: [{ type: 7, ip: "127.0.0.1" }] }],
-});
-const previousCa = https.globalAgent.options.ca;
-https.globalAgent.options.ca = cert;
+const { cert, private: key } = await localhostCertificate();
+const restoreCa = trustFixtureCertificate(cert);
 let requests = 0;
 const server = https.createServer({ key, cert }, (request, response) => {
   assert.equal(request.method, "GET", "import never creates a remote object");
@@ -60,17 +56,13 @@ const server = https.createServer({ key, cert }, (request, response) => {
   response.setHeader("Connection", "close");
   response.end(JSON.stringify({ isLast: true, issues: cases[0]!.issues }));
 });
-server.listen(0, "127.0.0.1");
-await once(server, "listening");
-const address = server.address();
-assert.ok(address && typeof address === "object");
-const host = `https://127.0.0.1:${address.port}`;
+const host = await listenOnLoopback(server);
 try {
   await snapshot(process.cwd(), ref, baseline);
   await symlink(resolve("node_modules"), join(baseline, "node_modules"), "dir");
   execFileSync(process.execPath, [resolve("node_modules/typescript/bin/tsc"), "-p", baseline], { stdio: "pipe" });
-  const before = await import(pathToFileURL(join(baseline, "dist/index.js")).href) as typeof import("../index.ts");
-  const after = await import("../dist/index.js");
+  // eslint-disable-next-line no-restricted-syntax -- The baseline is built in a new scratch directory at runtime, so it has no static import path.
+  const before = await import(pathToFileURL(join(baseline, "dist/index.js")).href) as typeof JiraModule;
   let comparisons = 0;
   for (const [n, repository] of repositories.entries()) {
     const fixture = join(scratch, `fixture-${n}`);
@@ -84,9 +76,7 @@ try {
         const working = join(scratch, `work-${n}-${scenario.key}-${label}`);
         await cp(fixture, working, { recursive: true });
         const root = join(working, ".agents/pm");
-        const diagnostics: string[] = [];
-        const previous = console.error;
-        console.error = (...values: unknown[]) => { diagnostics.push(values.map(String).join(" ")); };
+        const { lines: diagnostics, restore } = captureConsoleErrors();
         try {
           const options = { project: "SDKDIFF", host: "https://example.invalid", ...scenario.options };
           const result = await implementation.runImport(options, root, { issues: scenario.issues });
@@ -109,7 +99,7 @@ try {
           }
           results.push({ result, retry, diagnostics, created: rows.items.filter(row => String(row.title).startsWith("[SDKDIFF-"))
             .map(importedFields).sort((a, b) => String(a.title).localeCompare(String(b.title))), total: rows.items.length });
-        } finally { console.error = previous; }
+        } finally { restore(); }
       }
       assert.deepEqual(results[1], results[0], `${basename(repository)}: ${scenario.key}`);
       comparisons++;
@@ -118,16 +108,12 @@ try {
     for (const options of [{ project: "SDKDIFF", "dry-run": true }, { jql: "key = SDKDIFF-1", "dry-run": true }]) {
       const results: unknown[] = [];
       for (const implementation of [before, after]) {
-        const harness = await createExtensionTestHarness(implementation.default, {
-          name: "pm-jira", capabilities: ["commands", "schema", "importers", "hooks", "preflight"],
-        });
-        const previous = console.error;
-        const diagnostics: string[] = [];
-        console.error = (...values: unknown[]) => { diagnostics.push(values.map(String).join(" ")); };
+        const harness = await jiraHarness(implementation.default);
+        const { lines: diagnostics, restore } = captureConsoleErrors();
         try {
           const answer = await harness.runCommand({ command: "jira sync", pmRoot: fixtureRoot, options });
           results.push({ result: answer.result, diagnostics });
-        } finally { console.error = previous; }
+        } finally { restore(); }
       }
       assert.deepEqual(results[1], results[0]);
       comparisons++;
@@ -137,14 +123,10 @@ try {
       const working = join(scratch, `work-${n}-legacy-${label}`);
       await cp(fixture, working, { recursive: true });
       const root = join(working, ".agents/pm");
-      const harness = await createExtensionTestHarness(implementation.default, {
-        name: "pm-jira", capabilities: ["commands", "schema", "importers", "hooks", "preflight"],
-      });
+      const harness = await jiraHarness(implementation.default);
       const options = { project: "SDKDIFF", JIRA_BASE_URL: host,
         JIRA_EMAIL: "fixture@example.invalid", JIRA_API_TOKEN: "synthetic" };
-      const diagnostics: string[] = [];
-      const previous = console.error;
-      console.error = (...values: unknown[]) => { diagnostics.push(values.map(String).join(" ")); };
+      const { lines: diagnostics, restore } = captureConsoleErrors();
       try {
         const first = await harness.runImporter({ importer: "jira-sync", pmRoot: root, options });
         const retry = await harness.runImporter({ importer: "jira-sync", pmRoot: root, options });
@@ -153,7 +135,7 @@ try {
         const rows = await listAllComplete({ includeBody: true }, { pmRoot: root, cwd: working, noExtensions: true });
         legacy.push({ first: first.result, retry: retry.result, diagnostics,
           created: rows.items.filter(row => String(row.title).startsWith("[SDKDIFF-")).map(importedFields) });
-      } finally { console.error = previous; }
+      } finally { restore(); }
     }
     assert.deepEqual(legacy[1], legacy[0], "legacy importer through a real fake Jira server");
     comparisons++;
@@ -177,10 +159,8 @@ try {
   assert.equal(requests, repositories.length * 4);
   console.log(`PASS: ${comparisons} comparisons. Intentional difference: expected errors use SDK name PmCliError, unchanged message and exit code.`);
 } finally {
-  server.closeAllConnections();
-  server.close();
-  await once(server, "close");
-  https.globalAgent.options.ca = previousCa;
+  await closeFixtureServer(server);
+  restoreCa();
   if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
   await rm(scratch, { recursive: true, force: true });
 }

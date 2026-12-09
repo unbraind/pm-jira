@@ -1,18 +1,16 @@
+import { requiredTeamContract } from "./support/create-contract.ts";
+import { PM_BIN, jiraHarness, startFixtureServer, trustedFixtureCertificate, useFixtureCredentials } from "./support/runtime.ts";
 import { testDepth } from "./support/depth.ts";
 /** Seeded model-based state preservation across create previews and existing import/export paths. */
 import https from "node:https";
-import { once } from "node:events";
-import { generate } from "selfsigned";
-import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
-import extension from "../index.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { PmClient, listAllComplete } from "@unbrained/pm-cli/sdk";
-import { captureAdfEvidence, replayAdfEvidence, buildExportPlan, previewJiraCreate, readPmItems, runExportPush, runImport } from "../index.ts";
+import extension, { captureAdfEvidence, replayAdfEvidence, buildExportPlan, previewJiraCreate, readPmItems, runExportPush, runImport } from "../index.ts";
 import type { JiraIssue } from "../index.ts";
 
 /** Deterministic generator keeps every failure exactly replayable. */
@@ -32,32 +30,21 @@ async function state(root: string, excludeClocks = true) {
 test("seed 0x4a495241: seeded operation sequences compare SDK readback with a separate SDK reference tracker", async t => {
   const base = await mkdtemp(join(tmpdir(), "create-model-")); t.after(() => rm(base, { recursive: true, force: true }));
   const roots = [join(base, "actual"), join(base, "reference")];
-  const cli = resolve("node_modules/@unbrained/pm-cli/dist/cli.js");
+  const cli = PM_BIN;
   for (const root of roots) execFileSync(process.execPath, [cli, "--path", root, "init", "fixture"], {
     stdio: "pipe", env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(base) },
   });
   const clients = roots.map(root => new PmClient({ pmRoot: root, cwd: root, noExtensions: true, author: "model-fixture" }));
   const rand = random(0x4a495241);
-  const credentials = { JIRA_EMAIL: process.env.JIRA_EMAIL, JIRA_API_TOKEN: process.env.JIRA_API_TOKEN };
-  process.env.JIRA_EMAIL = "fixture@example.invalid"; process.env.JIRA_API_TOKEN = "synthetic";
-  const originalCa = https.globalAgent.options.ca;
-  t.after(() => { https.globalAgent.options.ca = originalCa; for (const [key, value] of Object.entries(credentials)) {
-    if (value === undefined) delete process.env[key]; else process.env[key] = value;
-  } });
-  const { cert, private: key } = await generate([{ name: "commonName", value: "localhost" }], {
-    keyType: "ec", algorithm: "sha256", extensions: [{ name: "subjectAltName", altNames: [{ type: 7, ip: "127.0.0.1" }] }],
-  });
-  https.globalAgent.options.ca = cert;
+  useFixtureCredentials(t);
+  const { cert, private: key } = await trustedFixtureCertificate(t);
   let served: JiraIssue[] = [];
   const server = https.createServer({ key, cert }, (request, response) => {
     assert.equal(request.method, "GET"); response.setHeader("Content-Type", "application/json");
     response.setHeader("Connection", "close"); response.end(JSON.stringify({ isLast: true, issues: served }));
   });
-  server.listen(0, "127.0.0.1"); await once(server, "listening");
-  t.after(async () => { server.closeAllConnections(); server.close(); await once(server, "close"); });
-  const address = server.address(); assert.ok(address && typeof address === "object");
-  const host = `https://127.0.0.1:${address.port}`;
-  const ext = await createExtensionTestHarness(extension, { name: "pm-jira", capabilities: ["commands", "schema", "importers", "hooks", "preflight"] });
+  const host = await startFixtureServer(t, server);
+  const ext = await jiraHarness(extension);
   const paths = ["direct", "sync", "jira", "jira-sync"];
   const visited = new Set<string>();
   const importing = async (path: string, issues: JiraIssue[], atomic: boolean) => {
@@ -157,9 +144,7 @@ test("seed 0x4a495241: seeded operation sequences compare SDK readback with a se
     const items = await readPmItems(roots[0]!);
     const plan = buildExportPlan(items, "https://example.invalid", { projectKey: "DEMO", richMapping: Boolean(rand() % 2) });
     assert.equal(plan.entries.length, 13);
-    const input = { metadata: { version: 1, revision: `r-${sequence}`, project: "DEMO", issueType: "Task", fields: [
-      { id: "customfield_1", name: "Team", required: true, type: "option", allowedValues: [{ id: "1" }] },
-    ] }, project: "DEMO", issueType: "Task", answers: {}, budget: 4096 };
+    const input = { ...requiredTeamContract(`r-${sequence}`), budget: 4096 };
     assert.equal(previewJiraCreate(input).kind, "incomplete");
     const creates = buildExportPlan([{ title: String(items[index]?.title), body: items[index]?.body }], "https://example.invalid", { projectKey: "DEMO" });
     await assert.rejects(runExportPush(creates, { authHeader: "synthetic", updateExisting: false, createContract: input }, {

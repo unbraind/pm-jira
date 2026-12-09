@@ -8,14 +8,13 @@
  * beyond its identifier. The analyzer has no ignore list and treats unknown
  * declaration forms as violations, so a new syntax form fails closed.
  *
- * This script is intentionally self-contained: pm-jira has no shared script
- * launcher, so the main-invocation guard and the result contract live here
- * rather than in an imported helper module.
+ * The executable uses the package's shared main-invocation guard so importing
+ * it from a test does not run the gate.
  */
 
-import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { isMainInvocation } from "./main-invocation.ts";
+export { isMainInvocation } from "./main-invocation.ts";
 
 import { analyzeDocstringCoverage } from "pm-ops/docstrings";
 
@@ -85,46 +84,6 @@ export function main(root: string): void {
   if (result.stdout) process.stdout.write(`${result.stdout}\n`);
   if (result.stderr) process.stderr.write(`${result.stderr}\n`);
   process.exitCode = result.exitCode;
-}
-
-/**
- * Whether this module is the process entry point rather than a test import.
- *
- * Both sides are canonicalised through `realpathSync` before comparison. A
- * launcher reaching this file through a symlink (an npm bin shim, a linked
- * workspace) would otherwise compare unequal and skip the gate silently.
- *
- * Resolving only `argv[1]` would be enough under Node's defaults, where the
- * ESM loader realpaths a module before recording `import.meta.url`. It is not
- * enough under `--preserve-symlinks`/`--preserve-symlinks-main`, which leave
- * `moduleUrl` holding the symlink while `realpathSync(entry)` resolves it.
- * The two would then compare unequal on a direct invocation and the gate would
- * exit 0 without scanning — the exact silent skip this function exists to
- * prevent, reintroduced by a runtime flag. Canonicalising both sides adds a
- * second `realpathSync` and removes the dependence on how Node was launched.
- *
- * An unresolvable `argv[1]` **propagates** rather than returning false. The two
- * outcomes are not equally safe: returning false means `npm run docstring`
- * exits 0 having scanned nothing, which is a required release check reporting
- * success without doing its job — the one failure this gate exists to prevent.
- * Letting `realpathSync` throw turns that into a loud non-zero exit. The case
- * requires `argv[1]` to stop resolving after Node has already loaded this file,
- * so in practice it means the environment is broken, and a broken environment
- * must not silently satisfy a gate.
- *
- * A genuinely different entry path still returns false, which is how a test
- * importing this module declines to run the gate.
- *
- * @param argv - The process argv to inspect.
- * @param moduleUrl - The `import.meta.url` of the module that might be main.
- * @returns True when `argv[1]` and `moduleUrl` canonicalise to the same path,
- *          false when they canonicalise to different ones.
- * @throws Whatever `realpathSync` throws when either path cannot be resolved.
- */
-export function isMainInvocation(argv: readonly string[], moduleUrl: string): boolean {
-  const entry = argv[1];
-  if (entry === undefined) return false;
-  return realpathSync(entry) === realpathSync(fileURLToPath(moduleUrl));
 }
 
 if (isMainInvocation(process.argv, import.meta.url)) {

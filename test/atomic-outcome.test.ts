@@ -4,16 +4,22 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { PmClient, appendHistoryEntry, commitItemMutations, commitWorkspaceTransaction, config, createExtensionCommandSdk, getHistoryPath, readHistoryEntries, readSettings, readWorkspaceTransaction, normalizeItemId, WorkspaceTransactionInterruptedError, type WorkspaceTransactionTransition } from "@unbrained/pm-cli/sdk";
-import { buildAtomicCreateMutation, buildJql, deriveAtomicTransactionId, importJiraAtomic, issueToItem, readPmItems, runImport, type JiraIssue } from "../index.ts";
+import { buildAtomicCreateMutation, buildJql, deriveAtomicTransactionId, importJiraAtomic, issueToItem, readPmItems, runImport, type ImportRunOptions, type JiraIssue } from "../index.ts";
 import { bindJiraHostInvocation, JiraPersistence } from "../persistence.ts";
 
 /** Use real SDK initialization without Git or a CLI subprocess. */
-async function tracker() {
+async function tracker(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "jira-outcome-"));
-  await new PmClient({ pmRoot: root, cwd: root, noExtensions: true }).init("fixture");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await trackerClient(root).init("fixture");
   return root;
+}
+
+/** Bind each operation to the intended real, extension-free tracker. */
+function trackerClient(root: string) {
+  return new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
 }
 
 /** Build a deterministic synthetic batch. */
@@ -22,13 +28,51 @@ function issues(summary = "Original"): JiraIssue[] {
 }
 const options = { project: "ONE", host: "https://example.invalid" };
 
+/** Derive the journal ID for the fixture's default JQL. */
+function transactionFor(selected: readonly JiraIssue[]): string {
+  return deriveAtomicTransactionId(buildJql({ project: "ONE" }), selected.map(issue => issue.key));
+}
+
+/** Inject a real SDK interruption or failure at the named journal transition. */
+function failAt(transition: WorkspaceTransactionTransition, failure: Error): NonNullable<ImportRunOptions["commitItemMutations"]> {
+  return batch => commitItemMutations({ ...batch, onTransition(event) {
+    if (event.transition === transition) throw failure;
+  } });
+}
+
+/** Withhold application so a foreign or malformed journal can be asserted as-is. */
+function pendingForeignStep() {
+  return { id: "foreign-step", inspect: async () => ({ state: "pending" as const }), apply: async () => undefined, compensate: async () => {} };
+}
+
+/** Import the default batch and require a durable transaction receipt. */
+async function importBatch(root: string) {
+  const result = await runImport(options, root, { atomic: true, issues: issues() });
+  assert.ok("imported" in result && result.transactionId);
+  return { ...result, transactionId: result.transactionId };
+}
+
+/** Run a batch until its first recorded create, then simulate an interruption. */
+async function interruptAfterRecord(root: string, message: string, selected = issues()): Promise<void> {
+  await assert.rejects(() => runImport(options, root, {
+    atomic: true, issues: selected,
+    commitItemMutations: failAt("step_recorded", new WorkspaceTransactionInterruptedError(message)),
+  }), { message: new RegExp(message) });
+}
+
+/** Leave an interrupted foreign journal at the same identity as the Jira batch. */
+async function prepareForeignJournal(root: string, tx: string, message: string, recoveryData?: Parameters<typeof commitWorkspaceTransaction>[0]["recoveryData"]) {
+  await assert.rejects(() => commitWorkspaceTransaction({
+    pmRoot: root, transactionId: tx, author: "local", steps: [pendingForeignStep()],
+    ...(recoveryData === undefined ? {} : { recoveryData }),
+    onTransition() { throw new WorkspaceTransactionInterruptedError(message); },
+  }), { message: new RegExp(message) });
+}
+
 test("interruption reports resumable retained work, then retries the real SDK journal", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tracker(t);
   await assert.rejects(() => runImport(options, root, { atomic: true, issues: issues(),
-    commitItemMutations: params => commitItemMutations({ ...params, onTransition(context) {
-      if (context.transition === "step_applied") throw new WorkspaceTransactionInterruptedError("Synthetic boundary");
-    } }),
+    commitItemMutations: failAt("step_applied", new WorkspaceTransactionInterruptedError("Synthetic boundary")),
   }), error => {
     assert.ok(error instanceof Error);
     assert.match(error.message, /interrupted.*Retry the same input to resume/s);
@@ -43,11 +87,9 @@ test("interruption reports resumable retained work, then retries the real SDK jo
 });
 
 test("changed Jira input after a completed batch keeps current fields and references", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
-  const first = await runImport(options, root, { atomic: true, issues: issues() });
-  assert.ok("imported" in first && first.transactionId);
+  const root = await tracker(t);
+  const client = trackerClient(root);
+  const first = await importBatch(root);
   const local = (await readPmItems(root)).find(item => item.title?.startsWith("[ONE-1]"))!;
   const parent = await client.create({ id: "fixture-parent", title: "Local parent", type: "Epic" });
   await client.update(local.id!, { title: "Locally edited", body: "Local body", status: "in_progress",
@@ -65,14 +107,9 @@ test("changed Jira input after a completed batch keeps current fields and refere
 });
 
 test("interrupted plan rejects changed input and resumes without overwriting local edits", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
-  await assert.rejects(() => runImport(options, root, { atomic: true, issues: issues(),
-    commitItemMutations: params => commitItemMutations({ ...params, onTransition(context) {
-      if (context.transition === "step_recorded") throw new WorkspaceTransactionInterruptedError("Recorded boundary");
-    } }),
-  }), /Recorded boundary/);
+  const root = await tracker(t);
+  const client = trackerClient(root);
+  await interruptAfterRecord(root, "Recorded boundary");
   const local = (await readPmItems(root))[0]!;
   await client.update(local.id!, { body: "Preserve local work", status: "in_progress" });
   const before = (await client.get(local.id!, { full: true })).item;
@@ -90,15 +127,11 @@ test("interrupted plan rejects changed input and resumes without overwriting loc
 });
 
 test("same Jira keys from a second site receive a distinct resumable batch", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const first = await runImport(options, root, { atomic: true, issues: issues() });
-  assert.ok("imported" in first && first.transactionId);
+  const root = await tracker(t);
+  const first = await importBatch(root);
   const other = { ...options, host: "https://second.invalid" };
   await assert.rejects(() => runImport(other, root, { atomic: true, issues: issues("Second site"),
-    commitItemMutations: params => commitItemMutations({ ...params, onTransition(context) {
-      if (context.transition === "step_applied") throw new WorkspaceTransactionInterruptedError("Second site boundary");
-    } }),
+    commitItemMutations: failAt("step_applied", new WorkspaceTransactionInterruptedError("Second site boundary")),
   }), /Second site boundary/);
   const second = await runImport(other, root, { atomic: true, issues: issues("Second site") });
   assert.ok("imported" in second && second.transactionId);
@@ -114,11 +147,9 @@ test("same Jira keys from a second site receive a distinct resumable batch", asy
 });
 
 for (const prefixChanged of [false, true]) test(`deleted targets settle only the original Jira site recorded in SDK history (prefix changed=${prefixChanged})`, async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
-  const first = await runImport(options, root, { atomic: true, issues: issues() });
-  assert.ok("imported" in first && first.transactionId);
+  const root = await tracker(t);
+  const client = trackerClient(root);
+  const first = await importBatch(root);
   for (const row of await readPmItems(root)) await client.delete(row.id!, { force: true });
   assert.deepEqual(await readPmItems(root), []);
   if (prefixChanged) {
@@ -145,11 +176,9 @@ for (const prefixChanged of [false, true]) test(`deleted targets settle only the
 });
 
 test("editing a Jira URL suppresses duplicates without reassigning the completed receipt", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
-  const first = await runImport(options, root, { atomic: true, issues: issues() });
-  assert.ok("imported" in first && first.transactionId);
+  const root = await tracker(t);
+  const client = trackerClient(root);
+  const first = await importBatch(root);
   const other = { ...options, host: "https://second.invalid" };
   for (const row of await readPmItems(root)) {
     await client.update(row.id!, { description: row.description!.replace(options.host, other.host) });
@@ -165,10 +194,9 @@ test("editing a Jira URL suppresses duplicates without reassigning the completed
 });
 
 test("a completed receipt with no historical Jira provenance cannot settle a new import", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tracker(t);
   const selected = issues().slice(0, 1);
-  const tx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), selected.map(issue => issue.key));
+  const tx = transactionFor(selected);
   const issue = selected[0]!;
   const target = buildAtomicCreateMutation(issueToItem(issue, options.host), issue.key, tx, "fixture-", normalizeItemId);
   await commitItemMutations({ pmRoot: root, transactionId: tx, author: "local",
@@ -179,11 +207,10 @@ test("a completed receipt with no historical Jira provenance cannot settle a new
 });
 
 test("a foreign occupant at a future target ID is refused before a journal or history write", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
+  const root = await tracker(t);
+  const client = trackerClient(root);
   const selected = issues();
-  const tx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), selected.map(issue => issue.key));
+  const tx = transactionFor(selected);
   const occupant = buildAtomicCreateMutation(issueToItem(selected[0]!, options.host), "ONE-1", tx, "fixture-", normalizeItemId);
   await client.create({ id: occupant.id, title: "Foreign item", body: "Keep it" });
   const before = (await client.get(occupant.id, { full: true })).item;
@@ -195,16 +222,11 @@ test("a foreign occupant at a future target ID is refused before a journal or hi
 
 
 test("interrupted retry refuses a foreign item claiming a step the original transaction never started", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
+  const root = await tracker(t);
+  const client = trackerClient(root);
   const selected = issues();
-  const tx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), selected.map(issue => issue.key));
-  await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected,
-    commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(event) {
-      if (event.transition === "step_recorded") throw new WorkspaceTransactionInterruptedError("Ownership boundary");
-    } }),
-  }), /Ownership boundary/);
+  const tx = transactionFor(selected);
+  await interruptAfterRecord(root, "Ownership boundary", selected);
   const remote = issueToItem(selected[1]!, options.host);
   const target = buildAtomicCreateMutation(remote, selected[1]!.key, tx, "fixture-", normalizeItemId);
   await client.create({ id: target.id, title: "Not created by the batch", description: remote.description, body: "Foreign" });
@@ -216,14 +238,9 @@ test("interrupted retry refuses a foreign item claiming a step the original tran
 });
 
 test("recovery reports a changed target revision without overwriting an intervening local edit", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
-  await assert.rejects(() => runImport(options, root, { atomic: true, issues: issues(),
-    commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(event) {
-      if (event.transition === "step_recorded") throw new WorkspaceTransactionInterruptedError("Revision boundary");
-    } }),
-  }), /Revision boundary/);
+  const root = await tracker(t);
+  const client = trackerClient(root);
+  await interruptAfterRecord(root, "Revision boundary");
   const first = (await readPmItems(root))[0]!;
   await assert.rejects(() => runImport(options, root, { atomic: true, issues: issues(),
     commitItemMutations: batch => commitItemMutations({ ...batch, async onTransition(event) {
@@ -238,8 +255,7 @@ test("recovery reports a changed target revision without overwriting an interven
 
 
 test("concurrent identical attempts acknowledge only the creates each SDK run advanced", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tracker(t);
   let arrivals = 0;
   let release!: () => void;
   const ready = new Promise<void>(resolve => { release = resolve; });
@@ -259,8 +275,7 @@ test("concurrent identical attempts acknowledge only the creates each SDK run ad
 });
 
 test("an identical peer process can record a target before retry reads the SDK journal", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tracker(t);
   const selected = issues();
   let peerStarted = false;
   // Hold the first journal read while a separate importer writes a real SDK
@@ -302,16 +317,11 @@ test("an identical peer process can record a target before retry reads the SDK j
 });
 
 test("retry refuses when a recorded target has lost its Jira identity", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
+  const root = await tracker(t);
+  const client = trackerClient(root);
   const selected = issues();
-  const tx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), selected.map(issue => issue.key));
-  await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected,
-    commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(event) {
-      if (event.transition === "step_recorded") throw new WorkspaceTransactionInterruptedError("Identity boundary");
-    } }),
-  }), /Identity boundary/);
+  const tx = transactionFor(selected);
+  await interruptAfterRecord(root, "Identity boundary", selected);
   const target = (await readPmItems(root))[0]!;
   await client.update(target.id!, { description: "Local provenance replacement" });
   const before = await readPmItems(root);
@@ -325,14 +335,11 @@ test("retry refuses when a recorded target has lost its Jira identity", async t 
 });
 
 test("a prepared plan cannot claim Jira identities written under unrelated local IDs", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
+  const root = await tracker(t);
+  const client = trackerClient(root);
   const selected = issues();
   await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected,
-    commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(event) {
-      if (event.transition === "prepared") throw new WorkspaceTransactionInterruptedError("Prepared boundary");
-    } }),
+    commitItemMutations: failAt("prepared", new WorkspaceTransactionInterruptedError("Prepared boundary")),
   }), /Prepared boundary/);
   for (const issue of selected) {
     await client.create({ title: "Existing local item", description: issueToItem(issue, options.host).description });
@@ -343,8 +350,7 @@ test("a prepared plan cannot claim Jira identities written under unrelated local
 });
 
 test("an SDK acknowledgement for a different transaction does not certify the requested batch", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tracker(t);
   const tx = "other-transaction";
   await assert.rejects(() => runImport(options, root, { atomic: true, issues: issues(),
     commitItemMutations: batch => commitItemMutations({ ...batch, transactionId: tx }),
@@ -369,12 +375,11 @@ const boundaries = [
 for (const [boundary, phase, retained] of boundaries) {
   for (const retry of ["same order", "reordered", "different batch"] as const) {
     test(`journal matrix: ${boundary} / ${retry}`, async t => {
-      const root = await tracker();
-      t.after(() => rm(root, { recursive: true, force: true }));
+      const root = await tracker(t);
       // Standalone SDK seeding deliberately supports an order that before
       // Jira's sorted submission could have been persisted by a legacy caller.
       const selected = issues().reverse();
-      const tx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), selected.map(issue => issue.key));
+      const tx = transactionFor(selected);
       let reached = false;
       await assert.rejects(() => commitItemMutations({
         pmRoot: root, author: "pm-jira", transactionId: tx, createCompensation: "delete",
@@ -431,8 +436,7 @@ for (const [boundary, phase, retained] of boundaries) {
 }
 
 test("recovery finishes SDK compensation after deletion but before its journal checkpoint", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tracker(t);
   const extension = join(root, "extensions", "crash-fixture");
   await mkdir(extension, { recursive: true });
   await writeFile(join(extension, "manifest.json"), JSON.stringify({
@@ -444,7 +448,7 @@ test("recovery finishes SDK compensation after deletion but before its journal c
     }); }};
   `);
   const selected = issues();
-  const tx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), selected.map(issue => issue.key));
+  const tx = transactionFor(selected);
   const mutations = selected.map(issue => buildAtomicCreateMutation(issueToItem(issue, options.host), issue.key, tx, "fixture-", normalizeItemId));
   const processCrash = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import { commitItemMutations, runWithActiveExtensions } from "@unbrained/pm-cli/sdk";
@@ -474,18 +478,13 @@ test("recovery finishes SDK compensation after deletion but before its journal c
 });
 
 test("a later invocation can resume the durable successor without reviving old item IDs", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tracker(t);
   await assert.rejects(() => runImport(options, root, { atomic: true, issues: issues(),
-    commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(event) {
-      if (event.transition === "step_recorded") throw new Error("Transient failure");
-    } }),
+    commitItemMutations: failAt("step_recorded", new Error("Transient failure")),
   }), /Transient failure/);
-  const old = deriveAtomicTransactionId(buildJql({ project: "ONE" }), issues().map(issue => issue.key));
+  const old = transactionFor(issues());
   await assert.rejects(() => runImport(options, root, { atomic: true, issues: issues(),
-    commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(event) {
-      if (event.transition === "prepared") throw new WorkspaceTransactionInterruptedError("Successor prepared");
-    } }),
+    commitItemMutations: failAt("prepared", new WorkspaceTransactionInterruptedError("Successor prepared")),
   }), /Successor prepared/);
   const retired = await readWorkspaceTransaction(root, old);
   assert.equal(retired?.status, "abandoned");
@@ -506,42 +505,34 @@ test("a later invocation can resume the durable successor without reviving old i
 });
 
 test("non-Jira active and retired journals do not authorize a retry", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tracker(t);
   const selected = issues();
-  const tx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), selected.map(issue => issue.key));
-  await assert.rejects(() => commitWorkspaceTransaction({ pmRoot: root, transactionId: tx, author: "local",
-    steps: [{ id: "foreign-step", inspect: async () => ({ state: "pending" }), apply: async () => undefined,
-      compensate: async () => {} }],
-    onTransition() { throw new WorkspaceTransactionInterruptedError("Foreign prepared"); },
-  }), /Foreign prepared/);
+  const tx = transactionFor(selected);
+  await prepareForeignJournal(root, tx, "Foreign prepared");
   await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected }), /cannot certify the retained ordered SDK plan/);
   assert.deepEqual(await readPmItems(root), []);
   const owned = issues().slice(0, 1);
-  const ownedTx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), owned.map(issue => issue.key));
+  const ownedTx = transactionFor(owned);
   await assert.rejects(() => runImport(options, root, { atomic: true, issues: owned,
     commitItemMutations: batch => commitItemMutations({ ...batch, onTransition() {
       throw new WorkspaceTransactionInterruptedError("Prepared for manual retirement");
     } }),
   }), /Prepared for manual retirement/);
-  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
+  const client = trackerClient(root);
   await client.itemTransactions.abandon(ownedTx, { reason: "Manual retirement" });
   await assert.rejects(() => runImport(options, root, { atomic: true, issues: owned }), /journal was abandoned/);
   assert.deepEqual(await readPmItems(root), []);
 });
 
 test("retry cannot add an issue previously excluded by a local Jira identity", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
+  const root = await tracker(t);
+  const client = trackerClient(root);
   const selected = issues();
   const existing = await client.create({ title: "Existing local item",
     description: issueToItem(selected[0]!, options.host).description });
-  const tx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), selected.map(issue => issue.key));
+  const tx = transactionFor(selected);
   await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected,
-    commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(event) {
-      if (event.transition === "prepared") throw new WorkspaceTransactionInterruptedError("Subset prepared");
-    } }),
+    commitItemMutations: failAt("prepared", new WorkspaceTransactionInterruptedError("Subset prepared")),
   }), /Subset prepared/);
   const partial = await readWorkspaceTransaction(root, tx);
   assert.equal(partial?.stepIds.length, 1);
@@ -556,12 +547,11 @@ test("retry cannot add an issue previously excluded by a local Jira identity", a
 });
 
 test("a contradictory recorded result does not authorize an occupied step", async t => {
-  const source = await tracker();
-  const root = await tracker();
-  t.after(() => Promise.all([source, root].map(path => rm(path, { recursive: true, force: true }))));
+  const source = await tracker(t);
+  const root = await tracker(t);
   const selected = issues().slice(0, 1);
   const issue = selected[0]!;
-  const tx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), [issue.key]);
+  const tx = transactionFor([issue]);
   const mutation = buildAtomicCreateMutation(issueToItem(issue, options.host), issue.key, tx, "fixture-", normalizeItemId);
   await assert.rejects(() => commitItemMutations({ pmRoot: source, author: "pm-jira", transactionId: tx,
     mutations: [mutation], createCompensation: "delete", onTransition() {
@@ -588,15 +578,12 @@ test("a contradictory recorded result does not authorize an occupied step", asyn
 });
 
 test("unverifiable compensation history is not treated as a missing item", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tracker(t);
   const selected = issues();
-  const tx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), selected.map(issue => issue.key));
+  const tx = transactionFor(selected);
   const target = buildAtomicCreateMutation(issueToItem(selected[0]!, options.host), selected[0]!.key, tx, "fixture-", normalizeItemId);
   await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected,
-    commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(event) {
-      if (event.transition === "step_recorded") throw new Error("Transient failure");
-    } }),
+    commitItemMutations: failAt("step_recorded", new Error("Transient failure")),
   }), /Transient failure/);
   const before = await readWorkspaceTransaction(root, tx);
   const path = getHistoryPath(root, target.id);
@@ -609,16 +596,12 @@ test("unverifiable compensation history is not treated as a missing item", async
 });
 
 test("malformed retained create entries cannot become a retry plan", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tracker(t);
   const selected = issues();
-  const tx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), selected.map(issue => issue.key));
-  await assert.rejects(() => commitWorkspaceTransaction({ pmRoot: root, transactionId: tx, author: "local",
-    recoveryData: { kind: "item-mutations-v1", createCompensation: "delete", mutations: [null] },
-    steps: [{ id: "foreign-step", inspect: async () => ({ state: "pending" }), apply: async () => undefined,
-      compensate: async () => {} }],
-    onTransition() { throw new WorkspaceTransactionInterruptedError("Malformed retained plan"); },
-  }), /Malformed retained plan/);
+  const tx = transactionFor(selected);
+  await prepareForeignJournal(root, tx, "Malformed retained plan", {
+    kind: "item-mutations-v1", createCompensation: "delete", mutations: [null],
+  });
   const original = await readWorkspaceTransaction(root, tx);
   await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected }), /journal does not match the supplied plan/);
   assert.deepEqual(await readWorkspaceTransaction(root, tx), original);
@@ -627,11 +610,10 @@ test("malformed retained create entries cannot become a retry plan", async t => 
 
 for (const mimic of [false, true]) {
   test(`ordinary deletions during compensation are not re-created (copied audit message=${mimic})`, async t => {
-    const root = await tracker();
-    t.after(() => rm(root, { recursive: true, force: true }));
-    const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
+    const root = await tracker(t);
+    const client = trackerClient(root);
     const selected = issues();
-    const tx = deriveAtomicTransactionId(buildJql({ project: "ONE" }), selected.map(issue => issue.key));
+    const tx = transactionFor(selected);
     let interruptedStep: string | undefined;
     await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected,
       commitItemMutations: batch => commitItemMutations({ ...batch, onTransition(event) {
@@ -654,9 +636,8 @@ for (const mimic of [false, true]) {
 }
 
 test("post-commit readback does not count an occupant the coordinator adopted without starting a create", async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true });
+  const root = await tracker(t);
+  const client = trackerClient(root);
   const selected = issues().slice(0, 1);
   let foreignId: string | undefined;
   await assert.rejects(() => runImport(options, root, { atomic: true, issues: selected,
@@ -688,8 +669,7 @@ for (const scenario of [
   { name: "blank author", empty: false, controls: { atomicAuthor: " \t " } },
   { name: "invalid transaction identity", empty: false, controls: { atomicTransactionId: "invalid/id" } },
 ]) test(`pre-commit ${scenario.name} refusal gives no journal recovery advice`, async t => {
-  const root = await tracker();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tracker(t);
   const before = await snapshot(root);
   const selected = scenario.empty ? [] : issues().map(issue => ({ issue, item: issueToItem(issue, options.host) }));
   await assert.rejects(() => importJiraAtomic(root, "project = ONE", selected, scenario.controls), error => {

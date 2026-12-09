@@ -1,15 +1,14 @@
 /** Read-only transition discovery and no-git CLI regression scenarios. */
+import { PM_BIN, initFixture, installFixturePackage, jiraHarness, startFixtureServer, trustedFixtureCertificate, useFixtureCredentials } from "./support/runtime.ts";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import https from 'node:https';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, cpSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve, dirname } from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
-import { generate } from 'selfsigned';
+import { join, dirname } from 'node:path';
+import { spawn } from 'node:child_process';
 import extension, { planJiraTransition, discoverJiraTransitionPlan, runTransitionPlan, type JiraTransitionIntent } from '../index.ts';
-import { createExtensionTestHarness } from '@unbrained/pm-cli/sdk/testing';
 
 const status = (name = 'To Do', category = 'new', id = '1') => ({ id, name, statusCategory: { key: category } });
 const issue = (s: unknown = status()) => ({ key: 'ONE-1', fields: { status: s } });
@@ -96,7 +95,7 @@ test('CLI parser gives typed input refusals and host command uses SDK rendering'
   for (const options of [{}, { issue: 'ONE-1', to: 'bad' }, { issue: 'ONE-1', to: 'closed', fields: '{' }, { issue: 'ONE-1', to: 'closed', fields: '[]' }, { issue: 'ONE-1', to: 'closed', statusMap: 'bad' }]) refused(await runTransitionPlan(options), 'invalid_input');
   refused(await discoverJiraTransitionPlan({ ...intent, issue: 'bad' }), 'invalid_input');
   refused(await discoverJiraTransitionPlan({ ...intent, target: 'bad' as 'closed' }), 'invalid_input');
-  const harness = await createExtensionTestHarness(extension, { name: 'pm-jira', capabilities: ['commands', 'schema', 'importers', 'hooks', 'preflight'] });
+  const harness = await jiraHarness(extension);
   harness.assertCommandContract({ command: 'jira plan-transition' });
   const before = process.exitCode;
   const handled = await harness.runCommand({ command: 'jira plan-transition', options: {}, pmRoot: '.' });
@@ -106,12 +105,8 @@ test('CLI parser gives typed input refusals and host command uses SDK rendering'
 
 test('HTTPS discovery and actual non-git CLI never write, even on permission failure', async t => {
   const root = mkdtempSync(join(tmpdir(), 'jira-plans-'));
-  const originalCa = https.globalAgent.options.ca;
-  const envBefore = { JIRA_BASE_URL: process.env.JIRA_BASE_URL, JIRA_EMAIL: process.env.JIRA_EMAIL, JIRA_API_TOKEN: process.env.JIRA_API_TOKEN };
-  t.after(() => { https.globalAgent.options.ca = originalCa; for (const [key, value] of Object.entries(envBefore)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } rmSync(root, { recursive: true, force: true }); });
-  process.env.JIRA_EMAIL = 'fixture@example.invalid'; process.env.JIRA_API_TOKEN = 'synthetic';
-  const { cert, private: key } = await generate([{ name: 'commonName', value: 'localhost' }], { keyType: 'ec', algorithm: 'sha256', extensions: [{ name: 'subjectAltName', altNames: [{ type: 7, ip: '127.0.0.1' }] }] });
-  https.globalAgent.options.ca = cert;
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { cert, private: key } = await trustedFixtureCertificate(t);
   const multiFields = { colour: { required: true, operations: ['set'], schema: { type: 'array', items: 'string' }, allowedValues: ['red', 'blue'] } };
   let mode = 'ready'; const methods: string[] = []; const urls: string[] = [];
   const server = https.createServer({ key, cert }, (req, res) => {
@@ -122,17 +117,15 @@ test('HTTPS discovery and actual non-git CLI never write, even on permission fai
       mode === 'array' ? response(edge('31', status('Done', 'done', '3'), multiFields)) : response(edge());
     res.end(JSON.stringify(req.url!.includes('/transitions') ? transitions : issue()));
   });
-  server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  t.after(async () => { server.closeAllConnections(); server.close(); await once(server, 'close'); });
-  const address = server.address(); assert.ok(address && typeof address === 'object');
-  const host = `https://127.0.0.1:${address.port}`; process.env.JIRA_BASE_URL = host;
+  const host = await startFixtureServer(t, server);
+  useFixtureCredentials(t, host);
   assert.equal((await discoverJiraTransitionPlan(intent)).kind, 'ready');
   assert.ok(urls.some(url => url.includes('expand=transitions.fields&includeUnavailableTransitions=false')));
   mode = '403'; refused(await discoverJiraTransitionPlan(intent), 'discovery_failed');
   mode = 'json'; refused(await discoverJiraTransitionPlan(intent), 'discovery_failed'); mode = 'ready';
   for (const host of ['http://example.invalid', 'https://user:pass@example.invalid', 'https://example.invalid/?query=1', 'https://example.invalid/#fragment']) refused(await discoverJiraTransitionPlan(intent, { host }), 'invalid_input');
   delete process.env.JIRA_EMAIL; refused(await discoverJiraTransitionPlan(intent), 'discovery_failed'); process.env.JIRA_EMAIL = 'fixture@example.invalid';
-  const harness = await createExtensionTestHarness(extension, { name: 'pm-jira', capabilities: ['commands', 'schema', 'importers', 'hooks', 'preflight'] });
+  const harness = await jiraHarness(extension);
   mode = 'mapped';
   const handled = await harness.runCommand({ command: 'jira plan-transition', pmRoot: '.', options: { issue: 'ONE-1', to: 'done', fields: '{"colour":["red"]}', statusMap: 'QA=closed', transition: '31' } });
   assert.equal(handled.handled, true); assert.equal(handled.exitCode, undefined);
@@ -140,12 +133,9 @@ test('HTTPS discovery and actual non-git CLI never write, even on permission fai
   assert.deepEqual(handled.warnings, []);
   assert.deepEqual(handled.result, { kind: 'ready', issue: 'ONE-1', target: 'closed', from: '1', steps: [{ id: '31', name: 'Complete', to: 'QA', toId: '2', required: ['colour'] }], writes: 0 });
   mode = 'array';
-  const cli = resolve('node_modules/@unbrained/pm-cli/dist/cli.js');
-  execFileSync(process.execPath, [cli, '--path', root, 'init', 'fixture'], { stdio: 'pipe', env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) } });
-  const pkg = join(root, 'package'); mkdirSync(pkg);
-  cpSync(resolve('dist'), join(pkg, 'dist'), { recursive: true });
-  cpSync(resolve('manifest.json'), join(pkg, 'manifest.json'));
-  execFileSync(process.execPath, [cli, '--path', root, 'package', 'install', pkg, '--project'], { stdio: 'pipe' });
+  const cli = PM_BIN;
+  initFixture(root, { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) });
+  installFixturePackage(root);
   const bin = join(root, 'bin'); mkdirSync(bin);
   const ca = join(root, 'ca.pem'); writeFileSync(ca, cert);
   // Absolute Node entrypoint and empty PATH ensure a git subprocess cannot run.

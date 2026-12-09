@@ -1,13 +1,12 @@
 /** Real host parsing/rendering in a non-git tracker, with git absent from PATH. */
+import { PM_BIN, initFixture, installFixturePackage, isolatedFixtureEnv, jiraHarness, scratchDir } from "./support/runtime.ts";
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import fs, { mkdtempSync, rmSync, mkdirSync, cpSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import fs, { mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { PmClient, listAllComplete } from '@unbrained/pm-cli/sdk';
-import { createExtensionTestHarness } from '@unbrained/pm-cli/sdk/testing';
 import extension, { type JqlSelectionResult } from '../index.ts';
 import { runJqlSelectionComparison } from '../jql-selection-command.ts';
 
@@ -25,7 +24,7 @@ const durable = (root: string): string[] => readdirSync(root, { recursive: true,
   .sort().map(file => `${file.slice(root.length)}:${readFileSync(file, 'utf8')}`);
 
 test('file adapter refuses missing options, unreadable/invalid/nonregular/oversized input and bad page controls', t => {
-  const root = mkdtempSync(join(tmpdir(), 'jql-files-')); t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = scratchDir(t, 'jql-files-');
   writeFileSync(join(root, 'before.json'), JSON.stringify(snapshot(['DEMO-1'])));
   writeFileSync(join(root, 'after.json'), JSON.stringify(snapshot([])));
   const options = { before: 'before.json', after: 'after.json' };
@@ -49,20 +48,18 @@ test('file adapter refuses missing options, unreadable/invalid/nonregular/oversi
 });
 
 test('registered command uses host semantic refusal exits and read-output contracts', async () => {
-  const harness = await createExtensionTestHarness(extension, { name: 'pm-jira', capabilities: ['commands', 'schema', 'importers', 'hooks', 'preflight'] });
+  const harness = await jiraHarness(extension);
   harness.assertCommandContract({ command: 'jira explain-selection', flags: ['--before', '--after', '--limit', '--offset'] });
   const result = await harness.runCommand({ command: 'jira explain-selection', pmRoot: '.', options: {} });
   assert.equal(result.exitCode, 2); assert.equal(result.errorCode, 'invalid_options'); assert.match(result.remediation!, /--before/);
 });
 
 test('installed CLI explains and refuses in JSON/TOON without git and preserves omitted local work byte for byte', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'jql-no-git-')); t.after(() => rmSync(root, { recursive: true, force: true }));
-  const cli = resolve('node_modules/@unbrained/pm-cli/dist/cli.js');
-  const env = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root), PM_AUTHOR: 'jql-fixture', HOME: join(root, 'home') };
-  execFileSync(process.execPath, [cli, '--path', root, 'init', 'fixture'], { env, stdio: 'pipe' });
-  const pkg = join(root, 'package'); mkdirSync(pkg);
-  cpSync(resolve('dist'), join(pkg, 'dist'), { recursive: true }); cpSync(resolve('manifest.json'), join(pkg, 'manifest.json'));
-  execFileSync(process.execPath, [cli, '--path', root, 'package', 'install', pkg, '--project'], { env, stdio: 'pipe' });
+  const root = scratchDir(t, 'jql-no-git-');
+  const cli = PM_BIN;
+  const env = isolatedFixtureEnv(root, 'jql-fixture');
+  initFixture(root, env);
+  installFixturePackage(root, env);
   const client = new PmClient({ pmRoot: root, cwd: root, author: 'jql-fixture', noExtensions: true });
   await client.create({ title: 'Local edits must survive omission', body: 'Independent local notes', type: 'Task', status: 'open' });
   await client.create({ title: 'Closed work must survive omission', type: 'Task', status: 'closed', closeReason: 'Fixture complete' });

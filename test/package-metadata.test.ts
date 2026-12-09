@@ -30,3 +30,13 @@ test("npm bugs points to the package issue tracker", () => {
     "url": "https://github.com/unbraind/pm-jira/issues"
   });
 });
+
+test("the release check runs the canonical quality launchers after typecheck", () => {
+  const scripts = packageJson.scripts as Record<string, string>;
+  assert.equal(scripts.lint, "node scripts/lint.ts");
+  assert.equal(scripts.duplication, "node scripts/duplication-gate.ts");
+  const steps = scripts["release:check"]!.split(/\s*&&\s*/u);
+  const typecheck = steps.indexOf("npm run typecheck");
+  assert.notEqual(typecheck, -1);
+  assert.deepEqual(steps.slice(typecheck + 1, typecheck + 3), ["npm run lint", "npm run duplication"]);
+});

@@ -47,19 +47,15 @@ test('daily preparation and hourly reconciliation retain the canonical schedule 
   assert.equal(caller.jobs.release.with['retire-unpublished'], "${{ github.event_name == 'workflow_dispatch' && inputs.retire-unpublished == true }}");
 });
 
-test('generation, checking and notes explicitly allow empty release sections before shared persistence ships', () => {
-  const manifest = JSON.parse(readFileSync('package.json', 'utf8')) as { scripts: Record<string, string> };
-  for (const name of ['changelog', 'changelog:full', 'changelog:check', 'release:notes']) {
-    assert.ok(manifest.scripts[name]?.split(/\s+/u).includes('--include-empty'), name);
-    assert.ok(manifest.scripts[name]?.split(/\s+/u).includes('--date-from-version'), name);
-  }
-  for (const name of ['changelog:full', 'changelog:check', 'release:notes']) assert.ok(Object.hasOwn(manifest.scripts, name));
-});
+const changelogScripts = ["changelog", "changelog:full", "changelog:check", "release:notes"];
+const { scripts } = JSON.parse(readFileSync("package.json", "utf8")) as { scripts: Record<string, string> };
 
-test('package changelog entry points retain dependency updates', () => {
-  const manifest = JSON.parse(readFileSync('package.json', 'utf8')) as { scripts: Record<string, string> };
-  for (const name of ['changelog', 'changelog:full', 'changelog:check', 'release:notes']) {
-    assert.ok(manifest.scripts[name]?.split(/\s+/u).includes('--dependency-updates'), name);
+test("changelog entry points allow empty releases, date from the version and retain dependency updates", () => {
+  for (const name of changelogScripts) {
+    const args = scripts[name]?.split(/\s+/u) ?? [];
+    for (const flag of ["--include-empty", "--date-from-version", "--dependency-updates"]) {
+      assert.ok(args.includes(flag), `${name} must pass ${flag}`);
+    }
   }
 });
 

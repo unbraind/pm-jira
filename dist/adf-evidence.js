@@ -1,5 +1,6 @@
 /** Selective, revision-approved ADF evidence. All operations are offline and read-only. */
 import { createHash } from "node:crypto";
+import { dense, keys, payloadText as text } from "./contract-values.js";
 const supported = new Set(["doc", "paragraph", "text", "hardBreak", "heading", "codeBlock", "blockquote", "bulletList", "orderedList", "listItem", "table", "tableRow", "tableCell", "tableHeader", "rule"]);
 const attachments = new Set(["media", "mediaInline", "mediaGroup", "mediaSingle", "inlineCard", "blockCard"]);
 const marks = new Set(["strong", "em", "code", "strike", "underline"]);
@@ -24,12 +25,6 @@ export function adfEvidenceRefusal(code) {
 }
 /** Recognize JSON records without accepting class instances. */
 function record(value) { return value !== null && typeof value === "object" && [Object.prototype, null].includes(Object.getPrototypeOf(value)); }
-/** Enforce exact key inventories at all versioned boundaries. */
-function keys(value, required, optional = []) { return required.every(key => Object.hasOwn(value, key)) && Object.keys(value).every(key => required.includes(key) || optional.includes(key)); }
-/** Dense arrays only; sparse inputs must not disappear through Array.every. */
-function dense(value, max) { return Array.isArray(value) && value.length <= max && Object.keys(value).length === value.length && Array.from({ length: value.length }, (_, i) => Object.hasOwn(value, i)).every(Boolean); }
-/** Text is lossless, including whitespace/CRLF, but excludes control characters. */
-function text(value, max) { return typeof value === "string" && value.length <= max && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value); }
 /** Integer domains are exact and finite. */
 function integer(value, min, max) { return Number.isSafeInteger(value) && Number(value) >= min && Number(value) <= max; }
 /** Canonical JSON hashes ignore object insertion order, never text whitespace. */

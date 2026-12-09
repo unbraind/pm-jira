@@ -86,10 +86,10 @@ test("nullable editor defaults: 500 seeded selections preserve every recognized 
 
 test("nullable editor defaults never admit malformed known attributes in sources or signed packets", () => {
   const specs: [string, string, unknown[]][] = [
-    ["tableCell", "colwidth", [false, 0, "", {}, [null], [-1], [1000001], [1.1], [NaN], [Infinity], Array(1), Array(257).fill(1)]],
-    ["tableHeader", "colwidth", [false, 0, "", {}, [null], [-1], [1000001], [1.1], [NaN], [Infinity], Array(1), Array(257).fill(1)]],
-    ["tableCell", "background", [false, 0, [], {}, "x".repeat(129)]],
-    ["tableHeader", "background", [false, 0, [], {}, "x".repeat(129)]],
+    ...["tableCell", "tableHeader"].flatMap((nodeType): [string, string, unknown[]][] => [
+      [nodeType, "colwidth", [false, 0, "", {}, [null], [-1], [1000001], [1.1], [NaN], [Infinity], Array(1), Array(257).fill(1)]],
+      [nodeType, "background", [false, 0, [], {}, "x".repeat(129)]],
+    ]),
     ["codeBlock", "language", [false, 0, [], {}, "x".repeat(129)]],
     ["tableCell", "colspan", [null]], ["tableHeader", "colspan", [null]],
     ["tableCell", "rowspan", [null]], ["tableHeader", "rowspan", [null]],

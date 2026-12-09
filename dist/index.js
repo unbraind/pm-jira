@@ -249,6 +249,19 @@ function fieldMapSkips(fieldMap, ...keys) {
         return value === "skip" || value === "ignore";
     });
 }
+/** Split nonempty mapping entries one at a time, keeping per-option diagnostics and validation order. */
+function* mappingEntries(raw, flag, expected) {
+    for (const pair of raw.split(",")) {
+        const trimmed = pair.trim();
+        if (!trimmed)
+            continue;
+        const eq = trimmed.indexOf("=");
+        if (eq < 0) {
+            throw createCommandError(`Invalid ${flag} entry "${trimmed}" (expected "${expected}").`, EXIT_CODE.USAGE);
+        }
+        yield { trimmed, from: trimmed.slice(0, eq).trim().toLowerCase(), target: trimmed.slice(eq + 1).trim() };
+    }
+}
 /**
  * Parse a `--map` value into a jiraField→pmField lookup.
  *
@@ -263,16 +276,7 @@ export function parseFieldMap(raw) {
     if (!raw)
         return undefined;
     const map = {};
-    for (const pair of raw.split(",")) {
-        const trimmed = pair.trim();
-        if (!trimmed)
-            continue;
-        const eq = trimmed.indexOf("=");
-        if (eq < 0) {
-            throw createCommandError(`Invalid --map entry "${trimmed}" (expected "jiraField=pmField").`, EXIT_CODE.USAGE);
-        }
-        const from = trimmed.slice(0, eq).trim().toLowerCase();
-        const to = trimmed.slice(eq + 1).trim();
+    for (const { trimmed, from, target: to } of mappingEntries(raw, "--map", "jiraField=pmField")) {
         if (!from || !to) {
             throw createCommandError(`Invalid --map entry "${trimmed}" (empty field name).`, EXIT_CODE.USAGE);
         }
@@ -297,16 +301,7 @@ export function parseStatusMap(raw) {
     if (!raw)
         return undefined;
     const map = {};
-    for (const pair of raw.split(",")) {
-        const trimmed = pair.trim();
-        if (!trimmed)
-            continue;
-        const eq = trimmed.indexOf("=");
-        if (eq < 0) {
-            throw createCommandError(`Invalid --status-map entry "${trimmed}" (expected "JiraStatus=pm_status").`, EXIT_CODE.USAGE);
-        }
-        const from = trimmed.slice(0, eq).trim().toLowerCase();
-        const toRaw = trimmed.slice(eq + 1).trim();
+    for (const { trimmed, from, target: toRaw } of mappingEntries(raw, "--status-map", "JiraStatus=pm_status")) {
         if (!from) {
             throw createCommandError(`Invalid --status-map entry "${trimmed}" (empty Jira status).`, EXIT_CODE.USAGE);
         }
@@ -662,13 +657,8 @@ function checkedJiraUrl(value) {
 function jiraPlanBase(value) {
     return value === JIRA_PREVIEW_BASE ? value : checkedJiraUrl(value);
 }
-/** Resolve the HTTPS endpoint and separate Jira credentials, using a redacted usage refusal for invalid input. */
-export function resolveCreds(options, envLike = process.env) {
-    const configuredBase = readStringOption(options, "host") ??
-        (envLike["JIRA_BASE_URL"]?.trim() || undefined);
-    const baseUrl = configuredBase === undefined ? undefined : checkedJiraUrl(configuredBase);
-    const token = envLike["JIRA_API_TOKEN"]?.trim() || undefined;
-    const email = envLike["JIRA_EMAIL"]?.trim() || undefined;
+/** Report absent credentials in the same order in diagnostics and command errors. */
+function missingJiraCredentials(baseUrl, email, token) {
     const missing = [];
     if (!baseUrl)
         missing.push("JIRA_BASE_URL (or --host)");
@@ -676,6 +666,16 @@ export function resolveCreds(options, envLike = process.env) {
         missing.push("JIRA_EMAIL");
     if (!token)
         missing.push("JIRA_API_TOKEN");
+    return missing;
+}
+/** Resolve the HTTPS endpoint and separate Jira credentials, using a redacted usage refusal for invalid input. */
+export function resolveCreds(options, envLike = process.env) {
+    const configuredBase = readStringOption(options, "host") ??
+        (envLike["JIRA_BASE_URL"]?.trim() || undefined);
+    const baseUrl = configuredBase === undefined ? undefined : checkedJiraUrl(configuredBase);
+    const token = envLike["JIRA_API_TOKEN"]?.trim() || undefined;
+    const email = envLike["JIRA_EMAIL"]?.trim() || undefined;
+    const missing = missingJiraCredentials(baseUrl, email, token);
     if (missing.length > 0) {
         throw createCommandError(`Missing Jira credentials: ${missing.join(", ")}. ` +
             `Set JIRA_BASE_URL (or pass --host), JIRA_EMAIL, and JIRA_API_TOKEN. ` +
@@ -841,13 +841,7 @@ export function diagnoseCreds(options, envLike = process.env) {
     const baseUrl = hostOption ?? baseUrlEnv;
     const email = envLike["JIRA_EMAIL"]?.trim() || undefined;
     const token = envLike["JIRA_API_TOKEN"]?.trim() || undefined;
-    const missing = [];
-    if (!baseUrl)
-        missing.push("JIRA_BASE_URL (or --host)");
-    if (!email)
-        missing.push("JIRA_EMAIL");
-    if (!token)
-        missing.push("JIRA_API_TOKEN");
+    const missing = missingJiraCredentials(baseUrl, email, token);
     let hostPreview;
     if (baseUrl) {
         try {
@@ -948,121 +942,57 @@ export function classifyHttpError(statusCode, body) {
     }
     return `Jira API error ${code}: ${snippet}`;
 }
-/** Fetch a Jira page over TLS, preserving an explicitly configured host port. */
+/** Send a Jira request over TLS, preserving explicit ports and accepting empty successful bodies. */
+function httpsRequest(url, authHeader, request) {
+    return new Promise((resolve, reject) => {
+        const parsed = new URL(url);
+        const options = {
+            hostname: parsed.hostname,
+            port: parsed.port,
+            path: parsed.pathname + parsed.search,
+            method: request.method,
+            headers: {
+                Authorization: authHeader,
+                "Content-Type": "application/json",
+                Accept: "application/json",
+                ...("payload" in request ? { "Content-Length": String(Buffer.byteLength(request.payload)) } : {}),
+            },
+        };
+        const req = https.request(options, (res) => {
+            let body = "";
+            res.on("data", (chunk) => {
+                body += chunk.toString();
+            });
+            res.on("end", () => {
+                if (res.statusCode && res.statusCode >= 400) {
+                    reject(new Error(classifyHttpError(res.statusCode, body)));
+                }
+                else {
+                    resolve(body);
+                }
+            });
+        });
+        req.on("error", reject);
+        req.setTimeout(30000, () => {
+            req.destroy();
+            reject(new Error("Jira API request timed out"));
+        });
+        if ("payload" in request)
+            req.write(request.payload);
+        req.end();
+    });
+}
+/** Fetch a Jira page or metadata resource. */
 function httpsGet(url, authHeader) {
-    return new Promise((resolve, reject) => {
-        const parsed = new URL(url);
-        const options = {
-            hostname: parsed.hostname,
-            port: parsed.port,
-            path: parsed.pathname + parsed.search,
-            method: "GET",
-            headers: {
-                Authorization: authHeader,
-                "Content-Type": "application/json",
-                Accept: "application/json",
-            },
-        };
-        const req = https.request(options, (res) => {
-            let body = "";
-            res.on("data", (chunk) => {
-                body += chunk.toString();
-            });
-            res.on("end", () => {
-                if (res.statusCode && res.statusCode >= 400) {
-                    reject(new Error(classifyHttpError(res.statusCode, body)));
-                }
-                else {
-                    resolve(body);
-                }
-            });
-        });
-        req.on("error", reject);
-        req.setTimeout(30000, () => {
-            req.destroy();
-            reject(new Error("Jira API request timed out"));
-        });
-        req.end();
-    });
+    return httpsRequest(url, authHeader, { method: "GET" });
 }
+/** Create a Jira issue. */
 function httpsPost(url, authHeader, payload) {
-    return new Promise((resolve, reject) => {
-        const parsed = new URL(url);
-        const options = {
-            hostname: parsed.hostname,
-            port: parsed.port,
-            path: parsed.pathname + parsed.search,
-            method: "POST",
-            headers: {
-                Authorization: authHeader,
-                "Content-Type": "application/json",
-                Accept: "application/json",
-                "Content-Length": String(Buffer.byteLength(payload)),
-            },
-        };
-        const req = https.request(options, (res) => {
-            let body = "";
-            res.on("data", (chunk) => {
-                body += chunk.toString();
-            });
-            res.on("end", () => {
-                if (res.statusCode && res.statusCode >= 400) {
-                    reject(new Error(classifyHttpError(res.statusCode, body)));
-                }
-                else {
-                    resolve(body);
-                }
-            });
-        });
-        req.on("error", reject);
-        req.setTimeout(30000, () => {
-            req.destroy();
-            reject(new Error("Jira API request timed out"));
-        });
-        req.write(payload);
-        req.end();
-    });
+    return httpsRequest(url, authHeader, { method: "POST", payload });
 }
-// PUT an existing Jira issue (the update path). Jira's edit-issue endpoint
-// returns 204 No Content on success with an empty body, so we resolve with the
-// (possibly empty) body and let callers treat a non-4xx/5xx as success.
+/** Update a Jira issue; Jira can return 204 with no body. */
 function httpsPut(url, authHeader, payload) {
-    return new Promise((resolve, reject) => {
-        const parsed = new URL(url);
-        const options = {
-            hostname: parsed.hostname,
-            port: parsed.port,
-            path: parsed.pathname + parsed.search,
-            method: "PUT",
-            headers: {
-                Authorization: authHeader,
-                "Content-Type": "application/json",
-                Accept: "application/json",
-                "Content-Length": String(Buffer.byteLength(payload)),
-            },
-        };
-        const req = https.request(options, (res) => {
-            let body = "";
-            res.on("data", (chunk) => {
-                body += chunk.toString();
-            });
-            res.on("end", () => {
-                if (res.statusCode && res.statusCode >= 400) {
-                    reject(new Error(classifyHttpError(res.statusCode, body)));
-                }
-                else {
-                    resolve(body);
-                }
-            });
-        });
-        req.on("error", reject);
-        req.setTimeout(30000, () => {
-            req.destroy();
-            reject(new Error("Jira API request timed out"));
-        });
-        req.write(payload);
-        req.end();
-    });
+    return httpsRequest(url, authHeader, { method: "PUT", payload });
 }
 // ---------------------------------------------------------------------------
 // Fetch all pages from Jira search API
@@ -1193,19 +1123,23 @@ export function issueToItem(issue, baseUrl, optionsOrStatusMap) {
         jiraUrl: browseUrl,
     };
 }
+/** Map Jira fields to the same create options for ordinary and atomic writes. */
+function jiraCreateOptions(item) {
+    return {
+        title: item.title,
+        status: item.status,
+        type: item.type,
+        priority: item.priority,
+        description: item.description,
+        ...(item.body ? { body: item.body } : {}),
+        ...(item.deadline ? { deadline: item.deadline } : {}),
+        ...(item.tags.length > 0 ? { tags: item.tags.join(",") } : {}),
+    };
+}
 /** Create one ordinary import in process; preserve per-item failure and partial-success reporting. */
 async function createPmItem(persistence, item) {
     try {
-        await persistence.create({
-            title: item.title,
-            status: item.status,
-            type: item.type,
-            priority: item.priority,
-            description: item.description,
-            ...(item.body ? { body: item.body } : {}),
-            ...(item.deadline ? { deadline: item.deadline } : {}),
-            ...(item.tags.length > 0 ? { tags: item.tags.join(",") } : {}),
-        });
+        await persistence.create(jiraCreateOptions(item));
         return true;
     }
     catch {
@@ -1289,6 +1223,10 @@ export async function resolveCommitItemMutations(importSdk) {
     }
     if (cachedCommitItemMutations)
         return cachedCommitItemMutations;
+    return loadCommitItemMutations();
+}
+/** Resolve on a cache miss, recording either the SDK function or a failed attempt. */
+async function loadCommitItemMutations() {
     let mod;
     try {
         mod = await importPmSdk();
@@ -1367,17 +1305,7 @@ export function buildAtomicCreateMutation(item, jiraKey, transactionId, idPrefix
     // non-alphanumerics so the token is a valid, stable id component.
     const keyToken = jiraKey.toLowerCase().replace(/[^a-z0-9]+/g, "-");
     const id = normalizeItemId(`jira-tx-${txToken}-${keyToken}`, idPrefix);
-    const options = {
-        title: item.title,
-        status: item.status,
-        type: item.type,
-        priority: item.priority,
-        description: item.description,
-        ...(item.body ? { body: item.body } : {}),
-        ...(item.deadline ? { deadline: item.deadline } : {}),
-        ...(item.tags.length > 0 ? { tags: item.tags.join(",") } : {}),
-    };
-    return { op: "create", id, options };
+    return { op: "create", id, options: jiraCreateOptions(item) };
 }
 /**
  * Commit every imported create in one atomic, crash-recoverable transaction
@@ -1406,7 +1334,13 @@ export async function importJiraAtomic(pmRoot, jql, filtered, opts) {
     // a missing one with a recovery hint before any writes, so the id helpers
     // reuse that module instead of re-mapping an import failure here.
     let sdkHelpers;
-    const getSdk = async () => (sdkHelpers ??= await importPmSdk());
+    /** Keep the successfully loaded SDK module for the sequential capability checks. */
+    const getSdk = () => sdkHelpers
+        ? Promise.resolve(sdkHelpers)
+        : importPmSdk().then(loaded => {
+            sdkHelpers = loaded;
+            return loaded;
+        });
     const normalizeItemId = opts.normalizeItemId ??
         assertSdkFunction((await getSdk()).normalizeItemId, "normalizeItemId");
     // Preserve the existing fail-fast SDK capability guard before the settings fallback.
@@ -1483,14 +1417,20 @@ export function buildSearchRequest(baseUrl, jql, nextPageToken, maxResults) {
 export async function runImport(options, pmRoot, opts = {}) {
     return runImportWithEnv(options, pmRoot, opts, process.env);
 }
+/** Read the import scope and mappings shared by the modern and legacy adapters. */
+function readImportScope(options) {
+    return {
+        project: readStringOptionAliased(options, "project", "project-key"),
+        customJql: readStringOption(options, "jql"),
+        maxResults: readNumberOption(options, "max-results") ?? 500,
+        statusMap: parseStatusMap(readStringOption(options, "status-map")),
+        fieldMap: parseFieldMap(readStringOptionAliased(options, "map", "field-map")),
+    };
+}
 /** Run the shared import with the selected command's credential environment. */
 async function runImportWithEnv(options, pmRoot, opts, env) {
     options = parseJiraOptions(options);
-    const project = readStringOptionAliased(options, "project", "project-key");
-    const customJql = readStringOption(options, "jql");
-    const maxResults = readNumberOption(options, "max-results") ?? 500;
-    const statusMap = parseStatusMap(readStringOption(options, "status-map"));
-    const fieldMap = parseFieldMap(readStringOptionAliased(options, "map", "field-map"));
+    const { project, customJql, maxResults, statusMap, fieldMap } = readImportScope(options);
     const dryRun = opts.dryRun ?? readBooleanOption(options, "dry-run");
     const atomic = opts.atomic ?? readBooleanOption(options, "atomic");
     const statusFilter = resolveStatusFilter(opts.statusFilter ?? readStringOption(options, "status"));
@@ -1860,48 +1800,52 @@ async function planAtomicRetry(persistence, transactionId, journal, targets, loc
  * Reuse an interrupted SDK plan only at its original identity. Committed
  * journals are receipts, not an instruction to apply stale Jira payloads.
  */
-async function reconcileAtomicImport(persistence, jql, filtered, local, opts) {
+async function reconcileAtomicImport(persistence, jql, filtered, initialLocal, opts) {
     const { normalizeItemId } = await importPmSdk();
     const { id_prefix: prefix } = await persistence.readSettings();
-    let transactionId = deriveAtomicTransactionId(jql, filtered.map(({ issue }) => issue.key));
+    const initialTransactionId = deriveAtomicTransactionId(jql, filtered.map(({ issue }) => issue.key));
     if (!await persistence.supportsReconciliation()) {
         // Preserve the advertised filesystem peer floor, without representing
         // this older coordinator's plan validation as target-revision checking.
         const pending = filtered.filter(({ issue, item }) => {
-            const own = buildAtomicCreateMutation(item, issue.key, transactionId, prefix, normalizeItemId).id;
-            return !local.urls.has(item.jiraUrl) || local.ids.get(own) === item.jiraUrl;
+            const own = buildAtomicCreateMutation(item, issue.key, initialTransactionId, prefix, normalizeItemId).id;
+            return !initialLocal.urls.has(item.jiraUrl) || initialLocal.ids.get(own) === item.jiraUrl;
         });
         if (!pending.length)
             return { created: 0 };
         console.error("Atomic Jira reconciliation is unavailable on this SDK. Using legacy filesystem replay and its plan-mismatch guard.");
-        const result = await importJiraAtomic(persistence, jql, pending, { ...opts, atomicTransactionId: transactionId });
-        return { created: Math.max(0, result.created - pending.filter(({ item }) => local.urls.has(item.jiraUrl)).length), transactionId };
+        const result = await importJiraAtomic(persistence, jql, pending, { ...opts, atomicTransactionId: initialTransactionId });
+        return { created: Math.max(0, result.created - pending.filter(({ item }) => initialLocal.urls.has(item.jiraUrl)).length), transactionId: initialTransactionId };
     }
     let candidates = orderedAtomicIssues(filtered);
     let settledTransactionId;
+    let nextTransactionId = initialTransactionId;
+    let nextLocal = initialLocal;
     for (;;) {
+        const transactionId = nextTransactionId;
         const journal = await persistence.transaction(transactionId);
         // A peer may have recorded a create while this invocation was reaching
         // the journal. Refresh the index before validating retained targets.
-        if (journal && journal.status !== "committed") {
-            local = indexJiraItems(await readPmItems(persistence));
-        }
+        const local = journal && journal.status !== "committed"
+            ? indexJiraItems(await readPmItems(persistence))
+            : nextLocal;
         const targets = candidates.map(entry => {
             const mutation = buildAtomicCreateMutation(entry.item, entry.issue.key, transactionId, prefix, normalizeItemId);
             return { entry, mutation, id: mutation.id };
         });
         const plan = await planAtomicRetry(persistence, transactionId, journal, targets, local);
+        nextLocal = local;
         if (plan.kind === "settled") {
             if (plan.ownsReceipt)
                 settledTransactionId = transactionId;
             if (!plan.next.length)
                 return { created: 0, transactionId: settledTransactionId };
             candidates = plan.next;
-            transactionId = deriveAtomicTransactionId(transactionId, ["next"]);
+            nextTransactionId = deriveAtomicTransactionId(transactionId, ["next"]);
             continue;
         }
         if (plan.kind === "successor") {
-            transactionId = plan.successor;
+            nextTransactionId = plan.successor;
             continue;
         }
         if (plan.kind === "commit" && !plan.pending.length)
@@ -1917,7 +1861,7 @@ async function reconcileAtomicImport(persistence, jql, filtered, local, opts) {
             // The SDK reserves deleted IDs. Complete the old rollback under its
             // writer lock, then re-plan with the durable, fresh SDK identity.
             await persistence.supersedeTransaction(transactionId, plan.successor, author, JIRA_COMPENSATION_RETRY);
-            local = indexJiraItems(await readPmItems(persistence));
+            nextLocal = indexJiraItems(await readPmItems(persistence));
             continue;
         }
         const { pending, revisions } = plan;
@@ -2319,11 +2263,7 @@ export default defineExtension({
                 return runImportWithEnv(options, persistence, {}, env);
             }
             const creds = resolveCreds(options, env);
-            const project = readStringOptionAliased(options, "project", "project-key");
-            const customJql = readStringOption(options, "jql");
-            const maxResults = readNumberOption(options, "max-results") ?? 500;
-            const statusMap = parseStatusMap(readStringOption(options, "status-map"));
-            const fieldMap = parseFieldMap(readStringOptionAliased(options, "map", "field-map"));
+            const { project, customJql, maxResults, statusMap, fieldMap } = readImportScope(options);
             if (!project && !customJql) {
                 throw createCommandError("jira-sync importer requires either options.project or options.jql", EXIT_CODE.USAGE);
             }

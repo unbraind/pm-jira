@@ -1,17 +1,14 @@
+import { exportFixtureMetadata } from "./support/create-contract.ts";
+import { jiraHarness, readRequestBody, seedExportFixture, startFixtureServer, trustedFixtureCertificate, useFixtureCredentials } from "./support/runtime.ts";
 import { testDepth } from "./support/depth.ts";
 /** Seeded agreement law for final create bodies, precedence, references and fail-closed exports. */
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import https from "node:https";
-import { dirname, join, resolve } from "node:path";
-import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { generate } from "selfsigned";
-import { PmClient, isPmCliExpectedError, listAllComplete } from "@unbrained/pm-cli/sdk";
-import { createExtensionTestHarness } from "@unbrained/pm-cli/sdk/testing";
+import { isPmCliExpectedError } from "@unbrained/pm-cli/sdk";
 import extension, { buildExportPlan, buildJiraCreateBody, previewJiraCreate, previewJiraExport, readPmItems, runExportPush } from "../index.ts";
 import type { JiraCreateField, JiraCreateMetadata, JiraCreatePreviewInput, JiraCreateValue } from "../index.ts";
 
@@ -35,37 +32,31 @@ function accepts(field: JiraCreateField, value: unknown): boolean {
 }
 
 test("seed 0x424f4459: ready preview equals exact POST digest; refused preview equals apply refusal", async t => {
-  const root = mkdtempSync(join(tmpdir(), "jira-agreement-")); t.after(() => rmSync(root, { recursive: true, force: true }));
-  execFileSync(process.execPath, [resolve("node_modules/@unbrained/pm-cli/dist/cli.js"), "--path", root, "init", "fixture"], { stdio: "pipe", env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) } });
-  const client = new PmClient({ pmRoot: root, cwd: root, noExtensions: true, author: "agreement-fixture" });
-  await client.create({ title: "Mapped title", type: "Task", priority: 2, tags: "", status: "open" });
-  const readback = async () => (await listAllComplete({ includeBody: true }, { pmRoot: root, cwd: root, noExtensions: true })).items;
-  const before = await readback(); const items = await readPmItems(root);
-  const { cert, private: key } = await generate([{ name: "commonName", value: "localhost" }], { keyType: "ec", algorithm: "sha256", extensions: [{ name: "subjectAltName", altNames: [{ type: 7, ip: "127.0.0.1" }] }] });
-  const previousCa = https.globalAgent.options.ca; https.globalAgent.options.ca = cert; t.after(() => { https.globalAgent.options.ca = previousCa; });
+  const { root, readback, before } = await seedExportFixture(t, "jira-agreement-", "agreement-fixture", { title: "Mapped title", type: "Task", priority: 2, tags: "", status: "open" });
+  const items = await readPmItems(root);
+  const { cert, private: key } = await trustedFixtureCertificate(t);
   let current: JiraCreateMetadata;
   const bodies: string[] = []; const calls: string[] = [];
   const server = https.createServer({ key, cert }, (request, response) => {
-    calls.push(request.method!); let body = ""; request.on("data", data => { body += String(data); });
-    request.on("end", () => {
+    calls.push(request.method!);
+    readRequestBody(request, body => {
       bodies.push(body); const { fields } = JSON.parse(body) as { fields: Record<string, unknown> };
       const good = current.fields.every(field => accepts(field, fields[field.id])) && Object.keys(fields).every(id => ["project", "issuetype"].includes(id) || current.fields.some(field => field.id === id));
       response.statusCode = good ? 201 : 400; response.setHeader("Connection", "close"); response.end(JSON.stringify(good ? { key: "DEMO-1" } : { errors: ["schema refusal"] }));
     });
   });
-  server.listen(0, "127.0.0.1"); await once(server, "listening"); t.after(async () => { server.closeAllConnections(); server.close(); await once(server, "close"); });
-  const address = server.address(); assert.ok(address && typeof address === "object"); const host = `https://127.0.0.1:${address.port}`;
-  const harness = await createExtensionTestHarness(extension, { name: "pm-jira", capabilities: ["commands", "schema", "importers", "hooks", "preflight"] });
-  const saved = { JIRA_EMAIL: process.env.JIRA_EMAIL, JIRA_API_TOKEN: process.env.JIRA_API_TOKEN };
-  process.env.JIRA_EMAIL = "fixture@example.invalid"; process.env.JIRA_API_TOKEN = "synthetic";
-  t.after(() => { for (const [name, value] of Object.entries(saved)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
+  const host = await startFixtureServer(t, server);
+  const harness = await jiraHarness(extension);
+  useFixtureCredentials(t);
   t.mock.method(console, "error", () => {});
   const file = join(root, "contract.json");
-  const base = (): JiraCreatePreviewInput => ({ metadata: { version: 1, revision: "fixed", project: "DEMO", issueType: "Task", fields: [
-    { id: "summary", name: "Summary", required: true, type: "string" },
-    { id: "labels", name: "Labels", required: false, type: "strings" },
-    { id: "priority", name: "Priority", required: true, type: "option", referenceBy: ["id", "name"], allowedValues: [{ id: "3", name: "Medium" }] },
-  ] }, project: "DEMO", issueType: "Task", answers: { priority: { id: "3" } } });
+  const base = (): JiraCreatePreviewInput => ({
+    metadata: exportFixtureMetadata({
+      id: "priority", name: "Priority", required: true, type: "option", referenceBy: ["id", "name"],
+      allowedValues: [{ id: "3", name: "Medium" }],
+    }),
+    project: "DEMO", issueType: "Task", answers: { priority: { id: "3" } },
+  });
   // Fixed regression: generated rich priority High must never replace the explicit id 3.
   const fixed = base(); current = fixed.metadata;
   const fixedPlan = buildExportPlan(items, host, { projectKey: "DEMO", richMapping: true });

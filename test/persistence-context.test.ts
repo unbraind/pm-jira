@@ -7,15 +7,16 @@ import { fileURLToPath } from "node:url";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { PmClient, acquireLockLease, createExtensionCommandSdk, getHistoryPath, readHistoryEntries, readWorkspaceTransaction, verifyHistoryEntries } from "@unbrained/pm-cli/sdk";
 import { bindJiraPersistence, readPmItems, runImport, type JiraIssue } from "../index.ts";
 import * as persistenceSource from "../persistence.ts";
 import * as persistencePackage from "../dist/persistence.js";
 
 /** Create two independent real trackers sharing the same relative path. */
-async function trackers() {
+async function trackers(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "jira-binding-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
   for (const name of ["first", "second"]) {
     const cwd = join(root, name);
     await mkdir(cwd);
@@ -31,24 +32,27 @@ function issue(): JiraIssue {
   return { key: "ONE-1", fields: { summary: "Bound target", status: { name: "To Do", statusCategory: { key: "new" } } } };
 }
 
-test("complete reads bind relative roots before their first asynchronous boundary", async t => {
-  const root = await trackers();
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const cwd = process.cwd();
+/** Run against a caller cwd and restore it even if an assertion fails. */
+async function withCwd<T>(cwd: string, action: () => Promise<T>): Promise<T> {
+  const original = process.cwd();
   try {
-    process.chdir(join(root, "first"));
+    process.chdir(cwd);
+    return await action();
+  } finally { process.chdir(original); }
+}
+
+test("complete reads bind relative roots before their first asynchronous boundary", async t => {
+  const root = await trackers(t);
+  await withCwd(join(root, "first"), async () => {
     const reading = readPmItems("tracker");
     process.chdir(join(root, "second"));
     assert.equal((await reading)[0]!.title, "first");
-  } finally { process.chdir(cwd); }
+  });
 });
 
 for (const atomic of [false, true]) test(`imports keep reads, settings and writes on the bound root (atomic=${atomic})`, async t => {
-  const root = await trackers();
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const cwd = process.cwd();
-  try {
-    process.chdir(join(root, "first"));
+  const root = await trackers(t);
+  await withCwd(join(root, "first"), async () => {
     const importing = runImport({ project: "ONE", host: "https://example.invalid" }, "tracker",
       { atomic, issues: [issue()] });
     process.chdir(join(root, "second"));
@@ -59,7 +63,7 @@ for (const atomic of [false, true]) test(`imports keep reads, settings and write
     assert.equal(first.length, 2);
     assert.match(first.find(row => row.title?.includes("Bound target"))!.id!, /^first-/);
     assert.equal((await readPmItems(join(root, "second", "tracker"))).length, 1);
-  } finally { process.chdir(cwd); }
+  });
 });
 
 
@@ -67,8 +71,7 @@ test("public bindings pin reads, settings, creates and journals despite caller-s
   for (const module of [persistenceSource, persistencePackage]) {
     assert.deepEqual(Object.keys(module).sort(), ["JiraPersistence", "bindJiraHostInvocation", "bindJiraPersistence"]);
   }
-  const root = await trackers();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await trackers(t);
   const first = join(root, "first");
   const second = join(root, "second");
   const destination = join(first, "tracker");
@@ -112,8 +115,7 @@ test("public bindings pin reads, settings, creates and journals despite caller-s
 });
 
 test("reusable bindings are immutable and separate processes preserve shared tracker writes", { timeout: testTime(60000) }, async t => {
-  const root = await trackers();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await trackers(t);
   const target = bindJiraPersistence(join(root, "first", "tracker"));
   assert.equal(bindJiraPersistence(target), target);
   assert.ok(Object.isFrozen(target));

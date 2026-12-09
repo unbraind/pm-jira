@@ -1,0 +1,54 @@
+id: pm-jira-agbo
+title: Adopt the canonical fleet ESLint and duplication gates
+description: "Adopt the pm-ops lint and duplication gates in the release check, resolve findings without weakening policy, and preserve Jira behavior."
+type: Issue
+status: open
+priority: 2
+tags[1]: "gh:unbraind/pm-jira#262"
+created_at: "2026-12-09T01:53:00.002Z"
+updated_at: "2026-12-09T02:52:35.190Z"
+author: codex-sol
+comments[5]{created_at,author,text}:
+  "2026-12-09T01:53:11.090Z",codex-sol,"The existing pm-ops pin exports both gates. Add its optional tool peers and the required zero-percent duplication threshold, retaining the canonical default token size and scan scope. Existing npm and Bun CI steps already run release:check."
+  "2026-12-09T02:01:17.654Z",codex-sol,"Baseline with the canonical gates enabled: ESLint reported 45 errors and no warnings. Duplication found 87 clone pairs and 539 of 13,744 duplicated lines (3.9217%). Extracted shared request, input, and fixture helpers without excluding source, scripts, or tests."
+  "2026-12-09T02:05:56.805Z",codex-sol,"Both gates pass at the Node 22.18 floor and on Node 26: zero ESLint findings, zero clone pairs across 63 TS sources, no policy overrides or scan exclusions. The release-wiring regression failed with either launcher removed from release:check and passed with both restored. In scratch copies, reverting the sequential SDK helper alone reproduced one atomic-update lint error and reverting the create-preview file adapter alone reproduced one clone pair. Restoring each reverted change passed its gate. The original host CLI, GET/POST/PUT behavior and refusal strings are preserved."
+  "2026-12-09T02:24:22.973Z",codex-sol,"The full run passed all 394 tests and measured 100% lines/functions, but V8 attributed one uncovered whitespace range to a catch/finally boundary in the extracted reader. Returned to the existing assignment-then-close flow without changing refusals or thresholds. The two file-adapter tests reproduced 94.12% branches before that adjustment and passed at 100% branches afterward."
+  "2026-12-09T02:52:29.070Z",codex-sol,"Final source validation: npm run release:check at full depth and bun run release:check at quick depth both passed 394/394 tests, zero skips or failures, and 100% lines, branches and functions across all 12 runtime sources. Baseline differential against origin/main passed 10 comparisons. Clean npm ci and Bun install graph passed in a disposable copy. The final lint and duplication gates report zero findings and zero clones across 63 scanned TypeScript files. The two line-local lint exceptions retain the lazy SDK loader and the runtime-built baseline import. Exact-head PR CI is the remaining cross-runtime confirmation."
+files[8]:
+  - path: contract-file.ts
+    scope: project
+  - path: contract-values.ts
+    scope: project
+  - path: index.ts
+    scope: project
+    note: Shared Jira HTTP and import logic
+  - path: package.json
+    scope: project
+    note: Canonical npm and Bun release gate wiring
+  - path: scripts/duplication-gate.ts
+    scope: project
+    note: Thin policy launcher
+  - path: scripts/lint.ts
+    scope: project
+    note: Thin policy launcher
+  - path: test/package-metadata.test.ts
+    scope: project
+    note: Release wiring regression
+  - path: test/support/runtime.ts
+    scope: project
+tests[10]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  npm run lint,project,codex-sol,"2026-12-09T02:02:44.094Z",local_mutation,quality/lint-duplication-gates-262
+  npm run duplication,project,codex-sol,"2026-12-09T02:02:44.094Z",local_mutation,quality/lint-duplication-gates-262
+  npm run typecheck,project,codex-sol,"2026-12-09T02:02:44.094Z",local_mutation,quality/lint-duplication-gates-262
+  node --test --test-concurrency=2 test/package-metadata.test.ts test/create-preview-command.test.ts test/jql-selection-command.test.ts test/coverage-runtime.test.ts,project,codex-sol,"2026-12-09T02:02:44.094Z",local_mutation,quality/lint-duplication-gates-262
+  npm test,project,codex-sol,"2026-12-09T02:02:44.094Z",local_mutation,quality/lint-duplication-gates-262
+  npm run coverage,project,codex-sol,"2026-12-09T02:02:44.094Z",local_mutation,quality/lint-duplication-gates-262
+  "npm run changelog:check",project,codex-sol,"2026-12-09T02:02:44.094Z",local_mutation,quality/lint-duplication-gates-262
+  node scripts/sdk-adoption-differential.ts,project,codex-sol,"2026-12-09T02:02:44.094Z",local_mutation,quality/lint-duplication-gates-262
+  "npm run release:check",project,codex-sol,"2026-12-09T02:02:44.094Z",local_mutation,quality/lint-duplication-gates-262
+  "bun run release:check",project,codex-sol,"2026-12-09T02:02:44.094Z",local_mutation,quality/lint-duplication-gates-262
+docs[1]{path,scope,note}:
+  CHANGELOG.md,project,Regenerated after tracker writes
+github_number: 262
+github_url: "https://github.com/unbraind/pm-jira/issues/262"
+body: ""
