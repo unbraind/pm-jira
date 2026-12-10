@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "repository": "unbraind/pm-jira",
-  "baseSha": "a0d2aa60b096cedb9d51800018df56dbf95822cd",
-  "version": "2026.12.9",
-  "runId": 48301002053,
+  "baseSha": "63aff0232517bc3032a44451d005acf5202083c9",
+  "version": "2026.12.10",
+  "runId": 48590250017,
   "runAttempt": 1,
   "configDigest": "8473bb6708cc7e769b8bad538160052226631f89b6e07f2524414196dc719072"
 }
