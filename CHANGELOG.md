@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026.12.14 - 2026-12-14
+
+### Dependencies
+
+- Bump the pm-toolchain group across 1 directory with 3 updates ([#278](https://github.com/unbraind/pm-jira/pull/278))
+- Bump the dependencies group with 2 updates ([#279](https://github.com/unbraind/pm-jira/pull/279))
+- Bump the codeql-action group with 2 updates ([#274](https://github.com/unbraind/pm-jira/pull/274))
+- Bump unbraind/pm-ops/.github/workflows/daily-release.yml ([#276](https://github.com/unbraind/pm-jira/pull/276))
+- Bump the pm-github-workflows group with 2 updates ([#275](https://github.com/unbraind/pm-jira/pull/275))
+
 ## 2026.12.12 - 2026-12-12
 
 ### Dependencies
