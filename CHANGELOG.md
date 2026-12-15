@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Other
+
+- Restore pm-jira published release changelog sections ([pm-jira-8aic](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/chores/pm-jira-8aic.toon))
+
 ## 2026.12.14 - 2026-12-14
 
 ### Dependencies

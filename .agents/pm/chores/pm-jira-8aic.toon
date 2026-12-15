@@ -2,12 +2,17 @@ id: pm-jira-8aic
 title: Restore pm-jira published release changelog sections
 description: Batch 3 of pm-changelog issue 525. Restore exact first-parent tag sections and preserve every published reference and every other release section.
 type: Chore
-status: open
+status: closed
 priority: 2
 tags[1]: "gh:unbraind/pm-changelog#525"
 created_at: "2026-12-15T14:21:24.669Z"
-updated_at: "2026-12-15T14:34:50.857Z"
+updated_at: "2026-12-15T15:08:05.689Z"
+closed_at: "2026-12-15T15:08:05.678Z"
+completed_at: "2026-12-15T15:08:05.678Z"
 author: codex-agent
+resolution: Implemented and merged in #281 (a484c6e).
+expected_result: The change described by this item is on main.
+actual_result: "Merged in #281 as a484c6e; checks successful at head 96ba7d1: CodeQL, codeql, test (22), test (26)."
 comments[3]{created_at,author,text}:
   "2026-12-15T14:21:30.517Z",codex-agent,Reproduced shifted headings by comparing current main against the first-parent releases. Each reviewed section already matches its tag below the heading. Use the original release tags with empty reviewed relocation maps and compare every published block and reference occurrence after regeneration.
   "2026-12-15T14:34:11.342Z",codex-agent,"Revert proof: with the original changelog 2 tag tests failed and with only the changelog restored 2 passed. With the restored changelog in place, removing only the relocation map made npm run changelog:check exit 1. Restoring the map passed. Pinned PM linked test passed. npm and Bun previews and PM JSON and decoded TOON agree on 2 restorations with zero displacement. Raw tag and occurrence audit: v2026.11.16: original-tag unified diff 0 bytes; SHA-256 5d12389adc40d9fc00b589a6530e56e1f2561f2f16928be66bd5aff54b614e7a; 2 section URL occurrences\nv2026.11.30: original-tag unified diff 0 bytes; SHA-256 5c795266ee24152d454dc2ca30518693ed5bd52a0020cac716d41e1ae15c898c; 2 section URL occurrences\n95 other published blocks byte-identical; 180 URL occurrences across 180 distinct URLs. Typecheck, builds, applicable lint and public identity/privacy passed. Targeted Node results: tests 54,pass 54,fail 0,skipped 0."
@@ -20,4 +25,5 @@ tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   node --test --test-concurrency=2 test/project-published-restoration.test.ts,project,codex-agent,"2026-12-15T14:26:28.269Z",local_mutation,fix/changelog-relocations-525-1215
 docs[1]{path,scope}:
   CHANGELOG.md,project
+close_reason: "Delivered by #281 \"Restore pm-jira published changelog sections\" (merged as a484c6e). Checks successful at the PR head 96ba7d1: CodeQL, codeql, test (22), test (26)."
 body: ""
