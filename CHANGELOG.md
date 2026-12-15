@@ -67,7 +67,7 @@ No changes.
 
 - Bump the pm-toolchain group with 3 updates ([#247](https://github.com/unbraind/pm-jira/pull/247))
 
-## 2026.11.30 - 2026-12-01
+## 2026.11.30 - 2026-11-30
 
 ### Dependencies
 
@@ -104,7 +104,7 @@ No changes.
 
 No changes.
 
-## 2026.11.16 - 2026-11-18
+## 2026.11.16 - 2026-11-16
 
 ### Dependencies
 
