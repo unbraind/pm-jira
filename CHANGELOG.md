@@ -1,10 +1,15 @@
 # Changelog
 
-## Unreleased
+## 2026.12.16 - 2026-12-16
 
 ### Other
 
 - Restore pm-jira published release changelog sections ([pm-jira-8aic](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/chores/pm-jira-8aic.toon))
+
+### Dependencies
+
+- Bump eslint ([#285](https://github.com/unbraind/pm-jira/pull/285))
+- Bump the pm-toolchain group with 2 updates ([#284](https://github.com/unbraind/pm-jira/pull/284))
 
 ## 2026.12.14 - 2026-12-14
 
