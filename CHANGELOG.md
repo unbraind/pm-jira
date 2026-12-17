@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.12.17 - 2026-12-17
+
+### Dependencies
+
+- Bump pm-ops ([#287](https://github.com/unbraind/pm-jira/pull/287))
+
 ## 2026.12.16 - 2026-12-16
 
 ### Other
