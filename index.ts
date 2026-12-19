@@ -2841,7 +2841,7 @@ const defineExtension = <TModule extends ExtensionModule>(module: TModule): TMod
 
 export default defineExtension({
   name: "pm-jira",
-  version: "2026.12.18",
+  version: "2026.12.19",
 
   activate(api: ExtensionApi) {
     registerJqlSelectionCommand(api);

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.12.19 - 2026-12-19
+
+### Dependencies
+
+- Bump the pm-toolchain group with 2 updates ([#291](https://github.com/unbraind/pm-jira/pull/291))
+- Bump @babel/eslint-parser ([#292](https://github.com/unbraind/pm-jira/pull/292))
+
 ## 2026.12.18 - 2026-12-18
 
 ### Dependencies
