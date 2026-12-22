@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.12.22 - 2026-12-22
+
+### Dependencies
+
+- Bump the pm-toolchain group with 2 updates ([#301](https://github.com/unbraind/pm-jira/pull/301))
+
 ## 2026.12.21 - 2026-12-21
 
 ### Dependencies
