@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Accept the pinned release day in the changelog script tests ([pm-jira-release-date-pin-test](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/issues/pm-jira-release-date-pin-test.toon))
+
+### Dependencies
+
+- Bump the pm-toolchain group with 2 updates ([#301](https://github.com/unbraind/pm-jira/pull/301))
+
 ## 2026.12.21 - 2026-12-21
 
 ### Dependencies
