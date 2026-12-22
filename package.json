@@ -74,9 +74,9 @@
     "@unbrained/pm-cli": "2026.12.15",
     "eslint": "10.17.0",
     "jscpd": "5.4.3",
-    "pm-changelog": "2026.12.18",
+    "pm-changelog": "2026.12.19",
     "pm-jira-sdk-floor-fixture": "file:test/fixtures/pm-cli-floor",
-    "pm-ops": "2026.12.18",
+    "pm-ops": "2026.12.19",
     "selfsigned": "5.5.0",
     "typescript": "7.0.2",
     "yaml": "2.9.1"
