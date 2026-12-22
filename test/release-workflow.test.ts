@@ -53,9 +53,11 @@ const { scripts } = JSON.parse(readFileSync("package.json", "utf8")) as { script
 test("changelog entry points allow empty releases, date from the version and retain dependency updates", () => {
   for (const name of changelogScripts) {
     const args = scripts[name]?.split(/\s+/u) ?? [];
-    for (const flag of ["--include-empty", "--date-from-version", "--dependency-updates"]) {
+    for (const flag of ["--include-empty", "--dependency-updates"]) {
       assert.ok(args.includes(flag), `${name} must pass ${flag}`);
     }
+    // Daily Release pins the heading day in these scripts for its release commit. The next preparation restores the flag.
+    assert.match(scripts[name] ?? "", /(?<!\S)--date-(?:from-version|fallback[ =]\d{4}-\d{2}-\d{2})(?!\S)/u, name);
   }
 });
 
