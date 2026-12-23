@@ -127,6 +127,8 @@ jobs:
       # Keep both complete gates on CI runners; local validation is targeted.
       - name: Documentation, tracker and public identity gates
         if: steps.changes.outputs.code != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           npm run changelog:check
           npm run verify:release-changelog-date
@@ -136,10 +138,14 @@ jobs:
 
       - name: Engines floor build and tests
         if: steps.changes.outputs.code == 'true' && matrix.node-version == 22
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: npm test
 
       - name: Quick npm release gate
         if: steps.changes.outputs.code == 'true' && matrix.node-version == 26
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: npm run release:check
 
       - name: Bun package graph and bunx smoke
