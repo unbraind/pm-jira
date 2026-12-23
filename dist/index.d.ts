@@ -17,16 +17,7 @@ export type { AdfJson, AdfSourceNode, AdfSource, AdfCaptureInput, AdfEvidenceNod
 export { explainJqlSelectionChanges } from "./jql-selection.ts";
 export type { JqlSelectionPage, JqlVisibilityEvidence, JqlSelectionSnapshot, JqlSelectionOptions, JqlSelectionRefusalCode, JqlSelectionRefusal, JqlSelectionChange, JqlSelectionExplanation, JqlSelectionResult } from "./jql-selection.ts";
 /** Host-owned semantic codes and expected-error factory resolved through the supported loader. */
-declare const EXIT_CODE: {
-    readonly SUCCESS: 0;
-    readonly GENERIC_FAILURE: 1;
-    readonly USAGE: 2;
-    readonly NOT_FOUND: 3;
-    readonly CONFLICT: 4;
-    readonly DEPENDENCY_FAILED: 5;
-    readonly NO_EFFECT: 6;
-    readonly PARTIAL_EFFECT: 7;
-};
+declare const { createPmCliExpectedError, isPmCliExpectedError, EXIT_CODE, WorkspaceTransactionInterruptedError, validateWorkspaceTransactionIdentity }: typeof import("@unbrained/pm-cli/sdk");
 export { EXIT_CODE };
 /** Create a host-recognized expected failure, retaining the package's default exit code. */
 export declare function createCommandError(message: string, exitCode?: number): import("@unbrained/pm-cli/sdk").PmCliExpectedError;
