@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Report Jira issues that an import could not create ([pm-jira-import-failure-reasons](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/issues/pm-jira-import-failure-reasons.toon))
 - Import finished Jira issues with a close reason ([pm-jira-jira-import-close-reason](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/issues/pm-jira-jira-import-close-reason.toon))
 
 ### Dependencies

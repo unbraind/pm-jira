@@ -25,6 +25,15 @@ function importedFields(row: Record<string, unknown>): Record<string, unknown> {
     .map(key => [key, row[key]]));
 }
 
+/** Baselines before the refusal report name a refused issue without its reason. */
+const withoutRefusal = (line: string): string => line.replace(/^(Failed to create item for [^:]+): .*$/su, "$1").replace(/, \d+ failed$/u, "");
+
+/** Drop only the fields that the refusal report adds. Counts and created items stay compared. */
+function withoutRefusals(result: { summary?: string }): Record<string, unknown> {
+  const { success: _success, failed: _failed, failures: _failures, ...rest } = result as Record<string, unknown>;
+  return { ...rest, summary: withoutRefusal(String(result.summary)) };
+}
+
 const ref = process.env.PM_JIRA_BASELINE_REF || "origin/main";
 const repositories = [process.cwd(), ...process.argv.slice(2).map(value => resolve(value))];
 const scratch = await mkdtemp(join(tmpdir(), "jira-sdk-differential-"));
@@ -97,7 +106,8 @@ try {
               assert.ok(!diagnostics.some(line => historical.test(line)), "a completed retry is not interruption recovery");
             }
           }
-          results.push({ result, retry, diagnostics, created: rows.items.filter(row => String(row.title).startsWith("[SDKDIFF-"))
+          results.push({ result: withoutRefusals(result), retry: withoutRefusals(retry),
+            diagnostics: diagnostics.map(withoutRefusal), created: rows.items.filter(row => String(row.title).startsWith("[SDKDIFF-"))
             .map(importedFields).sort((a, b) => String(a.title).localeCompare(String(b.title))), total: rows.items.length });
         } finally { restore(); }
       }

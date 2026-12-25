@@ -480,6 +480,13 @@ export interface IssueMapOptions {
     fieldMap?: FieldMap;
 }
 export declare function issueToItem(issue: JiraIssue, baseUrl: string, optionsOrStatusMap?: IssueMapOptions | Record<string, PmStatus>): IssueToItem;
+/** One Jira issue that the tracker refused, with the reason it gave. */
+export interface ImportFailure {
+    /** Jira key of the refused issue. */
+    ref: string;
+    op: "create";
+    message: string;
+}
 /**
  * The bound `commitItemMutations` signature the atomic path calls. Resolved
  * once per process via a dynamic `import("@unbrained/pm-cli/sdk")`; injectable
@@ -643,6 +650,8 @@ export declare function runImport(options: Record<string, unknown>, pmRoot: Jira
     statusFilterMode?: "jira" | "none" | "pm" | undefined;
     pmStatusFilter?: PmStatus | undefined;
 } | {
+    failed?: number;
+    failures?: ImportFailure[];
     success: boolean;
     synced: number;
     imported: number;

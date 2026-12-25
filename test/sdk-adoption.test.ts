@@ -67,7 +67,25 @@ test("ordinary imports retain partial success when a real SDK create refuses an 
     { issues: [issue("ONE-1", "not-a-date"), issue("ONE-2")] });
   assert.ok("imported" in result);
   assert.equal(result.imported, 1);
+  assert.equal(result.success, false);
+  assert.equal(result.failed, 1);
+  assert.equal(result.failures![0]!.ref, "ONE-1");
+  assert.match(result.failures![0]!.message, /not-a-date/);
+  assert.equal(result.summary, "Imported 1 issues from Jira ONE, 1 failed");
   assert.equal((await readPmItems(root))[0]!.title, "[ONE-2] SDK create fixture");
+  // The next run reports the same refusal beside the issue that is already there.
+  const again = await runImport({ project: "ONE", host: "https://example.invalid" }, root,
+    { issues: [issue("ONE-1", "not-a-date"), issue("ONE-2")] });
+  assert.ok("imported" in again);
+  assert.deepEqual([again.imported, again.success, again.failed], [0, false, 1]);
+  // With nothing but refused issues the command fails and names every reason.
+  await assert.rejects(runImport({ project: "ONE", host: "https://example.invalid" }, root,
+    { issues: [issue("ONE-1", "not-a-date"), issue("ONE-3", "never")] }), error => {
+    assert.ok(isPmCliExpectedError(error));
+    assert.equal(error.exitCode, 1);
+    assert.match(error.message, /^No Jira issue was imported, 2 failed\.\nONE-1: .*not-a-date.*\nONE-3: .*never/u);
+    return true;
+  });
 });
 
 test("SDK-created history still detects corruption after priming the SDK event cache", async t => {
