@@ -6,7 +6,7 @@ status: closed
 priority: 2
 tags: []
 created_at: "2026-10-14T12:10:30.352Z"
-updated_at: "2026-12-25T21:53:12.734Z"
+updated_at: "2026-12-25T22:07:35.098Z"
 closed_at: "2026-12-25T21:53:12.722Z"
 completed_at: "2026-12-25T21:53:12.722Z"
 author: codex-agent
@@ -17,8 +17,9 @@ resolution: "The request handles errors of the response, decodes the body once a
 expected_result: "A clear error, intact text, and one more attempt for reads."
 actual_result: Four new tests with a real TLS server pass and fail on the old code. The real command now exits with code 1 and names the cause.
 component: transport
-comments[1]{created_at,author,text}:
+comments[2]{created_at,author,text}:
   "2026-10-14T12:10:44.663Z",codex-agent,"Node documents ECONNRESET when a keep-alive agent reuses a socket that the server closes at an unfortunate time: https://nodejs.org/docs/latest-v24.x/api/http.html#requestreusedsocket . The maintenance item stabilizes its synthetic fixture only; independently validate whether a production read retry should be added. No client behavior was changed."
+  "2026-12-25T22:07:35.097Z",claude-orchestrator,"A read is sent again only if no response had started. Every failure after a write was sent completely, including an unreadable response, says that Jira may have saved the change. Connection errors before that do not."
 files[3]{path,scope}:
   index.ts,project
   test/cloud-search.test.ts,project

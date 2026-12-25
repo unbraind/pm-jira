@@ -944,8 +944,9 @@ export function classifyHttpError(statusCode, body) {
 }
 /**
  * Send a Jira request over TLS, preserving explicit ports and accepting empty successful bodies.
- * A response that ends early rejects. Only a read is sent again, once, when the server closed
- * an idle connection that this request reused; Jira may already have applied a write.
+ * An incomplete response rejects. Only a read is sent again, once, when the server closed an
+ * idle connection that this request reused and no response had started. A write is never sent
+ * again: once it was sent completely, Jira may have applied it, and the error says so.
  */
 function httpsRequest(url, authHeader, request, mayRetry = request.method === "GET") {
     const uncertain = request.method === "GET" ? "" : " Jira may have saved this change; check it there before you export again.";
@@ -963,10 +964,21 @@ function httpsRequest(url, authHeader, request, mayRetry = request.method === "G
                 ...("payload" in request ? { "Content-Length": String(Buffer.byteLength(request.payload)) } : {}),
             },
         };
+        let sent = false;
+        let answered = false;
+        const fail = (error) => {
+            if (mayRetry && !answered && req.reusedSocket && error.code === "ECONNRESET")
+                resolve(httpsRequest(url, authHeader, request, false));
+            else if (sent)
+                reject(new Error(`Jira did not send a complete response (${error.message}).${uncertain}`, { cause: error }));
+            else
+                reject(error);
+        };
         const req = https.request(options, (res) => {
+            answered = true;
             const chunks = [];
             res.on("data", (chunk) => chunks.push(chunk));
-            res.on("error", (error) => reject(new Error(`Jira closed the connection before its response was complete (${error.message}).${uncertain}`, { cause: error })));
+            res.on("error", fail);
             res.on("end", () => {
                 // Decode once: a character can be split between two network packets.
                 const body = Buffer.concat(chunks).toString("utf8");
@@ -978,14 +990,8 @@ function httpsRequest(url, authHeader, request, mayRetry = request.method === "G
                 }
             });
         });
-        req.on("error", (error) => {
-            if (error.code !== "ECONNRESET")
-                reject(error);
-            else if (mayRetry && req.reusedSocket)
-                resolve(httpsRequest(url, authHeader, request, false));
-            else
-                reject(new Error(`Jira closed the connection without a response (${error.message}).${uncertain}`, { cause: error }));
-        });
+        req.on("finish", () => { sent = true; });
+        req.on("error", fail);
         req.setTimeout(30000, () => {
             const error = new Error(`Jira API request timed out.${uncertain}`);
             reject(error);
