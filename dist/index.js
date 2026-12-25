@@ -1123,7 +1123,8 @@ export function issueToItem(issue, baseUrl, optionsOrStatusMap) {
         jiraUrl: browseUrl,
     };
 }
-/** Map Jira fields to the same create options for ordinary and atomic writes. */
+/** Map Jira fields to the same create options for ordinary and atomic writes.
+ * A closed item names its Jira issue as the reason, because trackers require one by default. */
 function jiraCreateOptions(item) {
     return {
         title: item.title,
@@ -1134,6 +1135,7 @@ function jiraCreateOptions(item) {
         ...(item.body ? { body: item.body } : {}),
         ...(item.deadline ? { deadline: item.deadline } : {}),
         ...(item.tags.length > 0 ? { tags: item.tags.join(",") } : {}),
+        ...(item.status === "closed" ? { closeReason: `Jira issue ${item.jiraKey} closed` } : {}),
     };
 }
 /** Create one ordinary import in process; preserve per-item failure and partial-success reporting. */
@@ -1682,6 +1684,14 @@ const JIRA_COMPENSATION_RETRY = "Jira import retry after create compensation";
 function orderedAtomicIssues(issues) {
     return [...issues].sort((a, b) => a.issue.key < b.issue.key ? -1 : Number(a.issue.key > b.issue.key));
 }
+/** Versions before 2026.12.25 recorded closed issues without a close reason. The SDK
+ * resumes a plan only unchanged, so such a create continues without one. */
+function asRecorded(saved, mutation) {
+    const options = { ...mutation.options };
+    delete options.closeReason;
+    const earlier = { ...mutation, options };
+    return isDeepStrictEqual(saved, earlier) ? earlier : mutation;
+}
 /**
  * Treat the public status receipt's retained plan as data, not write input.
  * Project the ordered SDK items back onto the freshly mapped request. Refuse
@@ -1698,11 +1708,12 @@ function exactRetryTargets(transactionId, journal, targets, local) {
     const ordered = saved.mutations.map(mutation => {
         const id = mutation && typeof mutation === "object" && !Array.isArray(mutation) ? mutation.id : undefined;
         const target = typeof id === "string" ? remaining.get(id) : undefined;
-        if (!target || !isDeepStrictEqual(mutation, target.mutation)) {
+        const recorded = target && asRecorded(mutation, target.mutation);
+        if (!recorded || !isDeepStrictEqual(mutation, recorded)) {
             atomicConflict(transactionId, "the journal does not match the supplied plan.");
         }
         remaining.delete(target.id);
-        return target;
+        return { ...target, mutation: recorded };
     });
     if ([...remaining.values()].some(({ entry }) => !local.urls.has(entry.item.jiraUrl))) {
         atomicConflict(transactionId, "the journal does not match the supplied plan.");

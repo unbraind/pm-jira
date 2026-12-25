@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Import finished Jira issues with a close reason ([pm-jira-jira-import-close-reason](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/issues/pm-jira-jira-import-close-reason.toon))
+
+### Dependencies
+
+- Bump the pm-toolchain group with 2 updates ([#308](https://github.com/unbraind/pm-jira/pull/308))
+
 ## 2026.12.24 - 2026-12-24
 
 ### Fixed

@@ -1,6 +1,6 @@
 import { PM_BIN, PM_SPAWN_OPTS, freshTracker, itemCount } from "./support/runtime.ts";
 import { fakeIssue } from "./support/import-issue.ts";
-import { commitItemMutations, readSettings, normalizeItemId, isPmCliExpectedError, type PmCliExpectedError, type CommitItemMutationsOptions } from "@unbrained/pm-cli/sdk";
+import { commitItemMutations, WorkspaceTransactionInterruptedError, readSettings, normalizeItemId, isPmCliExpectedError, type PmCliExpectedError, type CommitItemMutationsOptions } from "@unbrained/pm-cli/sdk";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
@@ -15,6 +15,14 @@ import {
 } from "../index.ts";
 import type { IssueToItem } from "../index.ts";
 
+
+/** Read title, status and close reason of every item, including closed ones. */
+function storedItems(root: string) {
+  const r = spawnSync(process.execPath, [PM_BIN, "--path", root, "list-all", "--json", "--full"], PM_SPAWN_OPTS);
+  return (JSON.parse(r.stdout).items as { title: string; status: string; close_reason?: string }[])
+    .map(({ title, status, close_reason }) => ({ title, status, close_reason }))
+    .sort((left, right) => left.title.localeCompare(right.title));
+}
 
 /** Resolve the real SDK helpers from the installed @unbrained/pm-cli (>=2026.7.20). */
 async function realSdk() {
@@ -137,6 +145,54 @@ test("atomic happy path: --atomic creates N items in one transaction", async () 
     const id = firstItemId(root);
     assert.ok(id, "at least one item exists");
     assert.ok(historyVerifyOk(root, id), "pm history --verify passes on a created item");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+for (const atomic of [true, false]) {
+  test(`a Done issue is imported as closed and names its Jira issue as the reason (atomic: ${atomic})`, async () => {
+    const root = freshTracker("pm-jira-done-", true);
+    try {
+      const issues = [fakeIssue("PROJ-1", "Finished", "Done"), fakeIssue("PROJ-2", "Still open")];
+      const res = (await runImport({ project: "PROJ" }, root, { atomic, issues })) as { imported: number };
+      assert.strictEqual(res.imported, 2, "the Done issue is not refused for a missing close reason");
+      assert.deepStrictEqual(storedItems(root), [
+        { title: "[PROJ-1] Finished", status: "closed", close_reason: "Jira issue PROJ-1 closed" },
+        { title: "[PROJ-2] Still open", status: "open", close_reason: undefined },
+      ]);
+      assert.ok(validateOk(root), "pm validate passes on the imported workspace");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test("an import of Done issues interrupted before close reasons existed still completes", async () => {
+  const root = freshTracker("pm-jira-upgrade-", true);
+  try {
+    const issues = [fakeIssue("PROJ-1", "First", "Done"), fakeIssue("PROJ-2", "Second", "Done")];
+    /** Record the plan as the earlier version did, then stop after the first create. */
+    const interruptedEarlierVersion = (batch: CommitItemMutationsOptions) => commitItemMutations({
+      ...batch,
+      mutations: batch.mutations.map(mutation => {
+        assert.ok(mutation.op === "create" && mutation.options.closeReason);
+        const options = { ...mutation.options };
+        delete options.closeReason;
+        return { ...mutation, options };
+      }),
+      onTransition(event) {
+        if (event.transition === "step_applied") throw new WorkspaceTransactionInterruptedError("fixture boundary");
+      },
+    });
+    await assert.rejects(runImport({ project: "PROJ" }, root, { atomic: true, issues, commitItemMutations: interruptedEarlierVersion }), /fixture boundary/);
+    // A change in Jira is still a different plan.
+    const renamed = [fakeIssue("PROJ-1", "Renamed", "Done"), issues[1]!];
+    await assert.rejects(runImport({ project: "PROJ" }, root, { atomic: true, issues: renamed }), /does not match the supplied plan/);
+    await runImport({ project: "PROJ" }, root, { atomic: true, issues });
+    assert.deepStrictEqual(storedItems(root).map(({ title, status }) => [title, status]),
+      [["[PROJ-1] First", "closed"], ["[PROJ-2] Second", "closed"]], "the retry completes the recorded plan");
+    assert.ok(validateOk(root), "pm validate passes after the retry");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
