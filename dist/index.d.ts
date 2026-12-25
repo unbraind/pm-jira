@@ -650,11 +650,11 @@ export declare function runImport(options: Record<string, unknown>, pmRoot: Jira
     statusFilterMode?: "jira" | "none" | "pm" | undefined;
     pmStatusFilter?: PmStatus | undefined;
 } | {
+    failed?: number;
+    failures?: ImportFailure[];
     success: boolean;
     synced: number;
     imported: number;
-    failed: number;
-    failures: ImportFailure[];
     total: number;
     project: string;
     atomic?: boolean | undefined;

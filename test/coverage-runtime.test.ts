@@ -645,10 +645,17 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
       fetched = [refused, fakeIssue("PROJ-4", "Accepted")];
       const { lines, restore: restoreErrors } = captureConsoleErrors();
       const mixed = await ext.runImporter({ importer: "jira-sync", options: { ...JIRA_ENV, project: "PROJ" }, pmRoot: root }).finally(restoreErrors);
-      const { imported: created, failed, failures } = mixed.result as { imported: number; failed: number; failures: { ref: string }[] };
-      assert.deepEqual([created, failed, failures.map(({ ref }) => ref)], [1, 1, ["PROJ-3"]]);
+      const { imported: created, success, failed, failures } = mixed.result as { imported: number; success: boolean; failed: number; failures: { ref: string }[] };
+      assert.deepEqual([created, success, failed, failures.map(({ ref }) => ref)], [1, false, 1, ["PROJ-3"]]);
       assert.ok(lines.some(line => /^\[jira-sync\] Failed to create item for PROJ-3: .*not-a-date/.test(line)));
       assert.ok(lines.includes("[jira-sync] Done. Imported 1 issues, 1 failed."));
+      // An issue that cannot be mapped does not hold back the one before it.
+      const malformed = fakeIssue("PROJ-6", "Malformed");
+      Reflect.deleteProperty(malformed.fields, "status");
+      fetched = [fakeIssue("PROJ-5", "Before"), malformed];
+      const stopped = await ext.runImporter({ importer: "jira-sync", options: { ...JIRA_ENV, project: "PROJ" }, pmRoot: root });
+      assert.match(String(stopped.errorMessage), /reading 'name'/);
+      assert.equal(itemCount(root), 3);
     } finally {
       restore();
       fs.rmSync(root, { recursive: true, force: true });

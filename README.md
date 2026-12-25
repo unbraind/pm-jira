@@ -187,9 +187,9 @@ remain distinct. Import matching preserves existing items; it does not update
 or reopen them. Re-import reports zero newly imported items when all issues match.
 
 An issue that the tracker refuses does not stop an ordinary import. The log names
-the issue and the reason, and the result lists it under `failures`, with `failed`
-as the count. When issues were refused and none could be imported, the command
-ends with a non-zero exit code.
+the issue and the reason. The result then has `success: false`, the count as
+`failed` and each reason under `failures`. When the tracker refuses every issue,
+the command ends with a non-zero exit code and names every reason.
 
 An absent/malformed items array, incomplete source scan, pagination, counts that
 disagree, compact projection, missing or contradictory receipts, output

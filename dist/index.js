@@ -1141,13 +1141,15 @@ function jiraCreateOptions(item) {
 /**
  * Create the issues that no local item represents yet, one by one. A refused
  * issue does not stop the others; it is logged and returned with its reason.
- * Throws when issues were refused and not a single one could be created.
+ * Throws with every reason when all issues were refused.
  */
 async function createPmItems(persistence, items, existing, logPrefix = "") {
     const represented = new Set(existing);
     const failures = [];
     let created = 0;
+    let total = 0;
     for (const item of items) {
+        total++;
         if (represented.has(item.jiraUrl))
             continue;
         try {
@@ -1161,11 +1163,13 @@ async function createPmItems(persistence, items, existing, logPrefix = "") {
             failures.push({ ref: item.jiraKey, op: "create", message });
         }
     }
-    const [first] = failures;
-    if (first && !created) {
-        throw createCommandError(`No Jira issue was imported, ${failures.length} failed. ${first.ref}: ${first.message}`);
+    const failed = failures.length;
+    if (!failed)
+        return { created, refusals: {}, note: "" };
+    if (failed === total) {
+        throw createCommandError([`No Jira issue was imported, ${failed} failed.`, ...failures.map(({ ref, message }) => `${ref}: ${message}`)].join("\n"));
     }
-    return { created, failures };
+    return { created, refusals: { success: false, failed, failures }, note: `, ${failed} failed` };
 }
 // ---------------------------------------------------------------------------
 // Atomic import (pm-cli >= 2026.7.20 commitItemMutations)
@@ -1564,22 +1568,22 @@ async function runImportWithEnv(options, pmRoot, opts, env) {
     }
     const local = indexJiraItems(await readPmItems(persistence));
     let created = 0;
-    let failures = [];
+    let refusals = {};
+    let note = "";
     let atomicTransactionId;
     if (atomic && filtered.length > 0) {
         ({ created, transactionId: atomicTransactionId } = await reconcileAtomicImport(persistence, jql, filtered, local, opts));
     }
     else {
-        ({ created, failures } = await createPmItems(persistence, filtered.map(({ item }) => item), local.urls));
+        ({ created, refusals, note } = await createPmItems(persistence, filtered.map(({ item }) => item), local.urls));
     }
-    const summary = `Imported ${created} issues from Jira ${projectLabel}${failures.length ? `, ${failures.length} failed` : ""}`;
+    const summary = `Imported ${created} issues from Jira ${projectLabel}${note}`;
     console.error(summary);
     return {
-        success: failures.length === 0,
+        success: true,
+        ...refusals,
         synced: created,
         imported: created,
-        failed: failures.length,
-        failures,
         total: filtered.length,
         project: projectLabel,
         ...(atomic ? { atomic: true } : {}),
@@ -2303,10 +2307,14 @@ export default defineExtension({
                 console.error(`[jira-sync] Note: ${syncExtras} issue(s) carry attachments/comments that are NOT imported.`);
             }
             const existing = await existingJiraUrls(persistence);
-            const items = issues.map(issue => issueToItem(issue, creds.baseUrl, { statusMap, fieldMap }));
-            const { created, failures } = await createPmItems(persistence, items, existing, "[jira-sync] ");
-            console.error(`[jira-sync] Done. Imported ${created} issues${failures.length ? `, ${failures.length} failed` : ""}.`);
-            return { imported: created, total: issues.length, failed: failures.length, failures };
+            // Map each issue when its turn comes, so a malformed one cannot hold back those before it.
+            const items = function* () {
+                for (const issue of issues)
+                    yield issueToItem(issue, creds.baseUrl, { statusMap, fieldMap });
+            };
+            const { created, refusals, note } = await createPmItems(persistence, items(), existing, "[jira-sync] ");
+            console.error(`[jira-sync] Done. Imported ${created} issues${note}.`);
+            return { imported: created, total: issues.length, ...refusals };
         });
         // -----------------------------------------------------------------------
         // exporter — `pm jira export` (render pm items as Jira-create payloads)
