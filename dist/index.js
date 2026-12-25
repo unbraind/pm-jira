@@ -942,8 +942,13 @@ export function classifyHttpError(statusCode, body) {
     }
     return `Jira API error ${code}: ${snippet}`;
 }
-/** Send a Jira request over TLS, preserving explicit ports and accepting empty successful bodies. */
-function httpsRequest(url, authHeader, request) {
+/**
+ * Send a Jira request over TLS, preserving explicit ports and accepting empty successful bodies.
+ * A response that ends early rejects. Only a read is sent again, once, when the server closed
+ * an idle connection that this request reused; Jira may already have applied a write.
+ */
+function httpsRequest(url, authHeader, request, mayRetry = request.method === "GET") {
+    const uncertain = request.method === "GET" ? "" : " Jira may have saved this change; check it there before you export again.";
     return new Promise((resolve, reject) => {
         const parsed = new URL(url);
         const options = {
@@ -959,11 +964,12 @@ function httpsRequest(url, authHeader, request) {
             },
         };
         const req = https.request(options, (res) => {
-            let body = "";
-            res.on("data", (chunk) => {
-                body += chunk.toString();
-            });
+            const chunks = [];
+            res.on("data", (chunk) => chunks.push(chunk));
+            res.on("error", (error) => reject(new Error(`Jira closed the connection before its response was complete (${error.message}).${uncertain}`, { cause: error })));
             res.on("end", () => {
+                // Decode once: a character can be split between two network packets.
+                const body = Buffer.concat(chunks).toString("utf8");
                 if (res.statusCode && res.statusCode >= 400) {
                     reject(new Error(classifyHttpError(res.statusCode, body)));
                 }
@@ -972,10 +978,18 @@ function httpsRequest(url, authHeader, request) {
                 }
             });
         });
-        req.on("error", reject);
+        req.on("error", (error) => {
+            if (error.code !== "ECONNRESET")
+                reject(error);
+            else if (mayRetry && req.reusedSocket)
+                resolve(httpsRequest(url, authHeader, request, false));
+            else
+                reject(new Error(`Jira closed the connection without a response (${error.message}).${uncertain}`, { cause: error }));
+        });
         req.setTimeout(30000, () => {
-            req.destroy();
-            reject(new Error("Jira API request timed out"));
+            const error = new Error(`Jira API request timed out.${uncertain}`);
+            reject(error);
+            req.destroy(error);
         });
         if ("payload" in request)
             req.write(request.payload);

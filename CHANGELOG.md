@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Dropped Jira connections end commands without an error and split characters are garbled ([pm-jira-tls-idle-reuse](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/issues/pm-jira-tls-idle-reuse.toon))
+
+### Dependencies
+
+- Bump pm-changelog ([#312](https://github.com/unbraind/pm-jira/pull/312))
+
 ## 2026.12.25 - 2026-12-25
 
 ### Fixed
