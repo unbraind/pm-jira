@@ -1123,7 +1123,8 @@ export function issueToItem(issue, baseUrl, optionsOrStatusMap) {
         jiraUrl: browseUrl,
     };
 }
-/** Map Jira fields to the same create options for ordinary and atomic writes. */
+/** Map Jira fields to the same create options for ordinary and atomic writes.
+ * A closed item names its Jira issue as the reason, because trackers require one by default. */
 function jiraCreateOptions(item) {
     return {
         title: item.title,
@@ -1134,6 +1135,7 @@ function jiraCreateOptions(item) {
         ...(item.body ? { body: item.body } : {}),
         ...(item.deadline ? { deadline: item.deadline } : {}),
         ...(item.tags.length > 0 ? { tags: item.tags.join(",") } : {}),
+        ...(item.status === "closed" ? { closeReason: `Jira issue ${item.jiraKey} closed` } : {}),
     };
 }
 /** Create one ordinary import in process; preserve per-item failure and partial-success reporting. */

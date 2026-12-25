@@ -142,6 +142,28 @@ test("atomic happy path: --atomic creates N items in one transaction", async () 
   }
 });
 
+for (const atomic of [true, false]) {
+  test(`a Done issue is imported as closed and names its Jira issue as the reason (atomic: ${atomic})`, async () => {
+    const root = freshTracker("pm-jira-done-", true);
+    try {
+      const issues = [fakeIssue("PROJ-1", "Finished", "Done"), fakeIssue("PROJ-2", "Still open")];
+      const res = (await runImport({ project: "PROJ" }, root, { atomic, issues })) as { imported: number };
+      assert.strictEqual(res.imported, 2, "the Done issue is not refused for a missing close reason");
+      const r = spawnSync(process.execPath, [PM_BIN, "--path", root, "list-all", "--json", "--full"], PM_SPAWN_OPTS);
+      const items = (JSON.parse(r.stdout).items as { title: string; status: string; close_reason?: string }[])
+        .map(({ title, status, close_reason }) => ({ title, status, close_reason }))
+        .sort((left, right) => left.title.localeCompare(right.title));
+      assert.deepStrictEqual(items, [
+        { title: "[PROJ-1] Finished", status: "closed", close_reason: "Jira issue PROJ-1 closed" },
+        { title: "[PROJ-2] Still open", status: "open", close_reason: undefined },
+      ]);
+      assert.ok(validateOk(root), "pm validate passes on the imported workspace");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
 test("atomic re-import: a certified existing index skips every previously imported issue", async () => {
   const root = freshTracker("pm-jira-atomic-", true);
   try {

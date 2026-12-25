@@ -1,0 +1,30 @@
+id: pm-jira-jira-import-close-reason
+title: Import finished Jira issues with a close reason
+description: A Done or Resolved Jira issue was created as closed without a close reason. The ordinary import dropped it with 'Failed to create item' and still reported success. The atomic import stored an internal transaction marker as the reason.
+type: Issue
+status: closed
+priority: 1
+tags[2]: governance,import
+created_at: "2026-12-25T00:39:22.481Z"
+updated_at: "2026-12-25T00:39:37.063Z"
+deadline: "2026-12-28T00:39:22.481Z"
+closed_at: "2026-12-25T00:39:37.041Z"
+completed_at: "2026-12-25T00:39:37.041Z"
+author: claude-orchestrator
+estimated_minutes: 60
+acceptance_criteria: Both import paths create a Done issue as closed with the reason 'Jira issue KEY closed'; open issues get no reason.
+severity: high
+repro_steps: "Import a project with one Done issue into a tracker with default governance, with and without --atomic."
+resolution: jiraCreateOptions sends closeReason for closed items
+expected_result: The Done issue is imported as closed with a reason that names it
+actual_result: Both paths store 'Jira issue PROJ-1 closed'; open issues have no reason; pm validate passes
+component: import
+dependencies[1]{id,kind,created_at,author,source_kind,author_source}:
+  pm-jira-c5vc,related,"2026-12-25T00:39:22.481Z",claude-orchestrator,"cli:create:dep",detected
+files[2]{path,scope}:
+  index.ts,project
+  test/atomic.test.ts,project
+tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test --test-name-pattern='Done issue' test/atomic.test.ts,project,300,claude-orchestrator,"2026-12-25T00:39:33.425Z",local_mutation,fix/atomic-import-close-reason
+close_reason: "Fixed both import paths: a Done or Resolved Jira issue is created as closed with the reason 'Jira issue KEY closed'. Two tests cover the ordinary and the atomic import and fail on the previous code."
+body: "Both import paths share jiraCreateOptions, which now names the Jira issue as the reason. pm-cli plans to refuse a batch without a reason, which would roll back a whole atomic import (pm-cli item pm-nvzuj9)."

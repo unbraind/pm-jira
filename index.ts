@@ -1481,7 +1481,8 @@ export function issueToItem(
   };
 }
 
-/** Map Jira fields to the same create options for ordinary and atomic writes. */
+/** Map Jira fields to the same create options for ordinary and atomic writes.
+ * A closed item names its Jira issue as the reason, because trackers require one by default. */
 function jiraCreateOptions(item: IssueToItem): BulkItemCreateMutation["options"] {
   return {
     title: item.title,
@@ -1492,6 +1493,7 @@ function jiraCreateOptions(item: IssueToItem): BulkItemCreateMutation["options"]
     ...(item.body ? { body: item.body } : {}),
     ...(item.deadline ? { deadline: item.deadline } : {}),
     ...(item.tags.length > 0 ? { tags: item.tags.join(",") } : {}),
+    ...(item.status === "closed" ? { closeReason: `Jira issue ${item.jiraKey} closed` } : {}),
   };
 }
 
