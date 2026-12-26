@@ -145,5 +145,10 @@
         "relocateDisplacedEntries": {}
       }
     }
+  },
+  "overrides": {
+    "@unbrained/pm-cli@2026.10.4": {
+      "tar": "8.1.4"
+    }
   }
 }

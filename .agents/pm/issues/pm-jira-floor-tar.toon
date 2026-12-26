@@ -1,0 +1,25 @@
+id: pm-jira-floor-tar
+title: Old-host test fixture installs a vulnerable tar version
+description: "The fixture for the oldest supported pm CLI (2026.10.4) pins tar 7.5.22, which causes 19 Dependabot alerts."
+type: Issue
+status: closed
+priority: 2
+tags[3]: dependencies,security,tests
+created_at: "2026-12-26T01:16:59.849Z"
+updated_at: "2026-12-26T01:17:13.019Z"
+deadline: "2026-12-26T00:00:00.000Z"
+closed_at: "2026-12-26T01:17:11.425Z"
+completed_at: "2026-12-26T01:17:11.425Z"
+author: claude-orchestrator
+estimated_minutes: 30
+acceptance_criteria: The lockfile contains no tar below 8.0.2; the fixture still runs pm CLI 2026.10.4 and the floor tests pass.
+resolution: Added an npm override for tar under pm CLI 2026.10.4 and resolved the lockfile again.
+expected_result: No tar below 8.0.2 in the lockfile.
+actual_result: Only tar 8.1.4 remains; floor tests pass.
+comments[1]{created_at,author,text}:
+  "2026-12-26T01:17:07.469Z",claude-orchestrator,"npm ci installs tar 8.1.4 for the fixture. The fixture reports pm CLI 2026.10.4, its SDK loads with 1661 exports, and all 22 tests in compatibility-floor and coverage-runtime pass. A nested override by fixture name and overrides by tar version had no effect, so the key names the exact pm CLI version."
+files[2]{path,scope}:
+  package-lock.json,project
+  package.json,project
+close_reason: Fixed the old-host test fixture installing a tar version with known vulnerabilities
+body: "tar has no fixed 7.x release for these advisories. Raising the fixture would drop the promised minimum host, so an npm override replaces tar only for pm CLI 2026.10.4. The current pm CLI keeps its own version. Development only: published packages are not affected."
