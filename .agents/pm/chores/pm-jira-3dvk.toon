@@ -2,14 +2,20 @@ id: pm-jira-3dvk
 title: Keep published dependency updates in the generated changelog
 description: "Published dependency bullets disappear when a changelog entry point regenerates history without --dependency-updates. Every package changelog invocation must pass that flag, and a regression must fail if an entry point drops it."
 type: Chore
-status: in_progress
+status: closed
 priority: 2
 tags: []
 created_at: "2026-11-24T00:54:42.238Z"
-updated_at: "2026-11-24T00:57:53.354Z"
+updated_at: "2026-12-28T19:13:38.554Z"
+closed_at: "2026-12-28T19:13:38.526Z"
+completed_at: "2026-11-24T02:21:45.000Z"
 author: codex-agent
 estimated_minutes: 30
 acceptance_criteria: "Every package changelog entry point passes --dependency-updates.; Regeneration keeps the dependency bullets main already published, and a disposable revert of the flag fails the new regression."
+release: v2026.11.24
+resolution: "Jira preserved published dependency bullets across changelog generation, checks, and notes, with a regression for the flag."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: package.json:42; package.json:47; test/release-workflow.test.ts:56"
 comments[2]{created_at,author,text}:
   "2026-11-24T00:55:03.631Z",codex-agent,"Every package changelog script invoked pm-changelog without --dependency-updates. The fix adds the flag to changelog, changelog:full, changelog:check, and release:notes, and a regression that fails if any of those entry points drops it."
   "2026-11-24T00:57:20.160Z",codex-agent,"Regeneration restored 46 published dependency bullets versus main and dropped none. Removing only the flag from the package scripts in a disposable copy fails the new regression with an assertion on changelog. Typecheck, changelog check, release-date verification, identity audit, and the package changelog tests passed. This package has no lint script. Release notes rendered the current window as no changes once the step-summary variable was set."
@@ -23,4 +29,5 @@ tests[3]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   "npm run verify:release-changelog-date",project,codex-agent,"2026-11-24T00:57:18.972Z",local_mutation,fix/changelog-keep-dependency-updates
 docs[1]{path,scope}:
   CHANGELOG.md,project
+close_reason: "Jira preserved published dependency bullets across changelog generation, checks, and notes, with a regression for the flag."
 body: ""

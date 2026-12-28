@@ -4,7 +4,28 @@
 
 ### Added
 
+- Bind Jira persistence operations to one SDK context ([pm-jira-backend-context](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/features/pm-jira-backend-context.toon)) (recorded late, declared release v2026.12.03)
 - Import parents and blockers from Jira ([pm-jira-import-relations](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/features/pm-jira-import-relations.toon))
+
+### Fixed
+
+- Adopt the canonical fleet ESLint and duplication gates ([pm-jira-agbo](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/issues/pm-jira-agbo.toon)) (recorded late, declared release v2026.12.09)
+- Bind atomic import replay identity to current target revisions ([pm-jira-atomic-replay-revisions](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/issues/pm-jira-atomic-replay-revisions.toon)) (recorded late, declared release v2026.12.07)
+- Use recorded Jira receipt targets and refresh concurrent retry reads ([pm-jira-2vlf](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/issues/pm-jira-2vlf.toon)) (recorded late, declared release v2026.12.07)
+
+### Other
+
+- Adopt pm-cli 2026.11.23 host-aligned SDK behaviour ([pm-jira-sdk-host-alignment-1122](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/chores/pm-jira-sdk-host-alignment-1122.toon)) (recorded late, declared release v2026.11.24)
+- Close delivered pm items and reserve in progress for active work (2026-10-24) ([pm-jira-cjh2](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/chores/pm-jira-cjh2.toon)) (recorded late, declared release v2026.11.23)
+- Keep published dependency updates in the generated changelog ([pm-jira-3dvk](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/chores/pm-jira-3dvk.toon)) (recorded late, declared release v2026.11.24)
+- Pilot the pinned reusable Daily Release workflow ([pm-jira-release-caller-pilot](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/tasks/pm-jira-release-caller-pilot.toon)) (recorded late, declared release v2026.11.14)
+- Split quick PR checks from exhaustive local CI ([pm-jira-ci-v2](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/tasks/pm-jira-ci-v2.toon)) (recorded late, declared release v2026.11.16)
+- Use the unbrained commit identity ([pm-jira-identity-unbrained](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/chores/pm-jira-identity-unbrained.toon)) (recorded late, declared release v2026.11.20)
+- Verify the pm-github 2026.11.15 caller pins and review concerns ([pm-jira-pmgh-pin-1115](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/tasks/pm-jira-pmgh-pin-1115.toon)) (recorded late, declared release v2026.11.16)
+
+### Dependencies
+
+- Bump the pm-toolchain group with 3 updates ([#322](https://github.com/unbraind/pm-jira/pull/322))
 
 ## 2026.12.28 - 2026-12-28
 

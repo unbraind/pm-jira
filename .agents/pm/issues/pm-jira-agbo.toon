@@ -2,12 +2,19 @@ id: pm-jira-agbo
 title: Adopt the canonical fleet ESLint and duplication gates
 description: "Adopt the pm-ops lint and duplication gates in the release check, resolve findings without weakening policy, and preserve Jira behavior."
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[1]: "gh:unbraind/pm-jira#262"
 created_at: "2026-12-09T01:53:00.002Z"
-updated_at: "2026-12-09T02:52:35.190Z"
+updated_at: "2026-12-28T19:13:43.449Z"
+closed_at: "2026-12-28T19:13:43.406Z"
+completed_at: "2026-12-09T03:25:31.000Z"
 author: codex-sol
+release: v2026.12.09
+repro_steps: Recorded in the description of this item when it was created.
+resolution: Jira adopted the canonical lint and duplication gates in its release check and passed the npm and Bun behavior and coverage gates.
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: scripts/lint.ts:2; scripts/duplication-gate.ts:2; package.json:45"
 comments[5]{created_at,author,text}:
   "2026-12-09T01:53:11.090Z",codex-sol,"The existing pm-ops pin exports both gates. Add its optional tool peers and the required zero-percent duplication threshold, retaining the canonical default token size and scan scope. Existing npm and Bun CI steps already run release:check."
   "2026-12-09T02:01:17.654Z",codex-sol,"Baseline with the canonical gates enabled: ESLint reported 45 errors and no warnings. Duplication found 87 clone pairs and 539 of 13,744 duplicated lines (3.9217%). Extracted shared request, input, and fixture helpers without excluding source, scripts, or tests."
@@ -49,6 +56,7 @@ tests[10]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
   "bun run release:check",project,codex-sol,"2026-12-09T02:02:44.094Z",local_mutation,quality/lint-duplication-gates-262
 docs[1]{path,scope,note}:
   CHANGELOG.md,project,Regenerated after tracker writes
+close_reason: Jira adopted the canonical lint and duplication gates in its release check and passed the npm and Bun behavior and coverage gates.
 github_number: 262
 github_url: "https://github.com/unbraind/pm-jira/issues/262"
 body: ""
