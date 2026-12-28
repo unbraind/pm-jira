@@ -2,12 +2,19 @@ id: pm-jira-2vlf
 title: Use recorded Jira receipt targets and refresh concurrent retry reads
 description: Resolve committed receipt provenance independently of ID prefix and test the journal versus local-read race with a real peer process.
 type: Issue
-status: open
+status: closed
 priority: 2
 tags[1]: "gh:unbraind/pm-jira#257"
 created_at: "2026-12-07T02:31:16.515Z"
-updated_at: "2026-12-07T02:44:10.316Z"
+updated_at: "2026-12-28T19:13:35.889Z"
+closed_at: "2026-12-28T19:13:35.876Z"
+completed_at: "2026-12-07T04:24:09.000Z"
 author: codex-sol
+release: v2026.12.07
+repro_steps: Recorded in the description of this item when it was created.
+resolution: "Jira used recorded receipt IDs across prefix changes and refreshed retry reads after concurrent journal changes, with real peer-process coverage."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: index.ts:2391; test/atomic-outcome.test.ts:149; test/atomic-outcome.test.ts:277"
 comments[7]{created_at,author,text}:
   "2026-12-07T02:31:36.015Z",codex-sol,Read issue #257 in full and verified the reported code path at origin/main (533380d). Reproduce on the baseline before changing production code.
   "2026-12-07T02:35:54.150Z",codex-sol,"Baseline test with a changed ID prefix imported two deleted targets instead of zero. A separate importer process durably recorded its first create between the local snapshot and journal read, and the original importer falsely refused the target. Match committed records using creation provenance at the recorded IDs and read local items after the journal before planning."
@@ -29,6 +36,7 @@ tests[2]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,
   node --test --test-concurrency=2 test/coverage-runtime.test.ts,project,1000,codex-sol,"2026-12-07T02:41:48.141Z",local_mutation,fix/jira-257-1207
 docs[1]{path,scope}:
   docs/backend-persistence.md,project
+close_reason: "Jira used recorded receipt IDs across prefix changes and refreshed retry reads after concurrent journal changes, with real peer-process coverage."
 github_number: 257
 github_url: "https://github.com/unbraind/pm-jira/issues/257"
 body: ""

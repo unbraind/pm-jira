@@ -2,12 +2,18 @@ id: pm-jira-ci-v2
 title: Split quick PR checks from exhaustive local CI
 description: "Apply Fleet CI v2; companion pm-cli-website-dyhg. Preserve required checks and all original gate contracts, full defaults and unchanged coverage thresholds."
 type: Task
-status: in_progress
+status: closed
 priority: 2
 tags[2]: ci,performance
 created_at: "2026-11-15T16:06:08.564Z"
-updated_at: "2026-11-15T16:16:48.452Z"
+updated_at: "2026-12-28T19:13:55.263Z"
+closed_at: "2026-12-28T19:13:55.239Z"
+completed_at: "2026-11-15T18:46:06.000Z"
 author: codex-sol
+release: v2026.11.16
+resolution: "Jira retained quick PR checks and exact coverage floors, moved exhaustive validation to deep CI, and recorded a passing quick gate."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: .github/workflows/ci.yml:19; .github/workflows/ci-deep.yml:111; .agents/pm/tasks/pm-jira-ci-v2.toon"
 comments[4]{created_at,author,text}:
   "2026-11-15T16:07:36.325Z",codex-sol,"Only test (22) and test (26) are required; CodeQL gets the requested docs/tracker/lockfile filters and keeps its weekly schedule. Retain explicit project extension installation for strict health and SDK adoption differential on code PR Node 26/deep. Main run 43638869967: wall 493s/488s for Node 22/26, full npm gates 70s/99s and repeated Bun gates 68s/96s. Slowest model sequence ~34s. No lint script exists. Docs path retains identity audit, doc-consuming suites, pack dry-run and both release verifiers; no verifier/release file is edited."
   "2026-11-15T16:08:33.252Z",codex-sol,"Correction to baseline wall notation: Node 22 is 553s (9m13s), Node 26 is 488s (8m08s). Earlier 493s for Node 22 was a transcription error; raw job timestamps were 20:42:00 to 20:51:13 UTC."
@@ -32,4 +38,5 @@ tests[3]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,
   PM_TEST_DEPTH=quick PM_TEST_TIME_SCALE=3 npm run coverage,project,1200,codex-sol,"2026-11-15T16:10:54.940Z",local_mutation,ci/quick-pr-tier-deep-local-tier
 docs[1]{path,scope}:
   docs/ci-tiers.md,project
+close_reason: "Jira retained quick PR checks and exact coverage floors, moved exhaustive validation to deep CI, and recorded a passing quick gate."
 body: ""

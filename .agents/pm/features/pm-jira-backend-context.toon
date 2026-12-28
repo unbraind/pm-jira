@@ -2,12 +2,18 @@ id: pm-jira-backend-context
 title: Bind Jira persistence operations to one SDK context
 description: Deliver the filesystem SDK context slice of roadmap issue #164; inventory native backend requirements and track conformance follow-ups without claiming backend parity.
 type: Feature
-status: open
+status: closed
 priority: 2
 tags[1]: "gh:unbraind/pm-jira#164"
 created_at: "2026-11-06T16:43:08.190Z"
-updated_at: "2026-12-02T22:23:59.410Z"
+updated_at: "2026-12-28T19:13:52.427Z"
+closed_at: "2026-12-28T19:13:52.391Z"
+completed_at: "2026-12-02T23:24:14.000Z"
 author: codex-astra
+release: v2026.12.03
+resolution: "Jira bound filesystem reads, settings and writes to the registered SDK context and documented the remaining native backend work."
+expected_result: The acceptance criteria of this item are met on main.
+actual_result: "Checked on main on 2026-12-23: docs/backend-persistence.md:14; docs/backend-persistence.md:94; test/host-persistence.test.ts:34"
 comments[47]{created_at,author,text}:
   "2026-11-06T16:43:15.851Z",codex-astra,"Main e6ce396 includes SDK ordinary creates from PR #165 (84d1cde), but certified reads, settings, normalization and recoverable transactions remain independently root-bound. Pinned SDK 2026.11.4 is retained; registry reports 2026.11.6. Investigating a single bound filesystem context and explicit capability/fidelity documentation. Existing interruption diagnostic item pm-jira-d3tp and replay identity item pm-jira-atomic-replay-revisions remain canonical."
   "2026-11-06T16:45:49.182Z",codex-astra,"Failing-first reproduction at main e6ce396: node --test --test-concurrency=2 test/persistence-context.test.ts fails all 3 tests. A relative tracker path is resolved after an await; changing cwd in the meantime reads or writes a second tracker with the same relative name. The bound filesystem context now pins identity synchronously and keeps reads, settings, ordinary creates and atomic commits on the intended root. Native adapter selection is absent from PmClientOptions (only pmRoot/cwd/author/noExtensions); commitItemMutations and commitWorkspaceTransaction require pmRoot. Searched installed SDK declarations and open upstream backend issues #1399/#1587/#1588/#1589."
@@ -75,4 +81,5 @@ docs[3]{path,scope}:
   docs/backend-persistence.md,project
   docs/complete-local-reads.md,project
   README.md,project
+close_reason: "Jira bound filesystem reads, settings and writes to the registered SDK context and documented the remaining native backend work."
 body: ""

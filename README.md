@@ -38,7 +38,7 @@ Jira Data Center's separate search contract is not implemented.
 Install with pm from GitHub:
 
 ```bash
-pm install github.com/unbraind/pm-jira
+pm package install github.com/unbraind/pm-jira
 ```
 
 Or build locally from source:
