@@ -47,11 +47,11 @@ export class JiraPersistence {
     }
     /** Create through the SDK with the same extension behavior as ordinary imports. */
     async create(options) {
-        const host = dispatchClients.get(this);
-        if (host)
-            return host.create(options);
-        const { PmClient } = await importPmSdk();
-        return new PmClient({ pmRoot: this.pmRoot, cwd: this.pmRoot, author: this.invocationAuthor }).create(options);
+        return (await writer(this)).create(options);
+    }
+    /** Change a field of an item this import created, such as its parent or its links, through the same authority that created it. */
+    async update(id, options) {
+        return (await writer(this)).update(id, options);
     }
     /** Save the link to a new Jira issue in its item. The item's own words stay behind the marker. If Jira got the description because there is no body, it becomes the body as well, where later changes are pushed from. */
     async link(id, marker, sent) {
@@ -131,6 +131,11 @@ export class JiraPersistence {
         }
         return this.commit(options, override ?? await coordinator());
     }
+}
+/** The client of the host that dispatched a call, or one for the tracker alone. */
+async function writer(binding) {
+    const { PmClient } = await importPmSdk();
+    return dispatchClients.get(binding) ?? new PmClient({ pmRoot: binding.pmRoot, cwd: binding.pmRoot, author: binding.invocationAuthor });
 }
 /** Reuse a binding or synchronously pin a path at the public operation boundary. */
 export function bindJiraPersistence(target) {

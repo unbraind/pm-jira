@@ -5,10 +5,13 @@
  */
 import type { ExtensionApi } from "@unbrained/pm-cli/sdk/authoring";
 import type { BulkItemCreateMutation, CommitItemMutationsOptions, CommitItemMutationsResult } from "@unbrained/pm-cli/sdk";
+import { type FieldMap } from "./option-boundary.ts";
+export type { FieldMap } from "./option-boundary.ts";
 import { type PmSdkModule } from "./sdk-importer.ts";
 import { type JiraPersistenceTarget } from "./persistence.ts";
 export { bindJiraPersistence, JiraPersistence } from "./persistence.ts";
 export type { JiraPersistenceTarget } from "./persistence.ts";
+import { type ItemRelations, type RelationEdge, type RelationLeftOut } from "./relations.ts";
 import type { JiraCreatePreviewResult } from "./create-preview.ts";
 export { previewJiraCreate, compileJiraCreate as buildJiraCreateBody } from "./create-preview.ts";
 export type { JiraCreateSources, JiraCreateCompilation, JiraCreateReference, JiraCreateValue, JiraCreateField, JiraCreateMetadata, JiraCreatePreviewInput, JiraCreateRefusal, JiraCreateDiagnostic, JiraCreatePreview, JiraCreatePreviewResult } from "./create-preview.ts";
@@ -21,6 +24,23 @@ declare const { createPmCliExpectedError, isPmCliExpectedError, EXIT_CODE, Works
 export { EXIT_CODE };
 /** Create a host-recognized expected failure, retaining the package's default exit code. */
 export declare function createCommandError(message: string, exitCode?: number): import("@unbrained/pm-cli/sdk").PmCliExpectedError;
+/** One link between two issues, as Jira lists it on each of them. */
+export interface JiraIssueLink {
+    /** The link type with its two directions: `inward` describes the inward issue, `outward` the outward issue. */
+    type: {
+        name: string;
+        inward: string;
+        outward: string;
+    };
+    /** The issue the link points to when it is the inward one. */
+    inwardIssue?: {
+        key: string;
+    };
+    /** The issue the link points to when it is the outward one. */
+    outwardIssue?: {
+        key: string;
+    };
+}
 /**
  * One Jira issue as returned by the REST search endpoint.
  *
@@ -72,6 +92,10 @@ export interface JiraIssue {
         }> | {
             name?: string;
         } | null;
+        parent?: {
+            key: string;
+        } | null;
+        issuelinks?: JiraIssueLink[] | null;
         attachment?: Array<unknown> | null;
         comment?: {
             total?: number;
@@ -158,10 +182,6 @@ export interface StatusFilterResolution {
  * Jira status name that should only be applied server-side in JQL. A value that
  * names no pm status (such as a custom workflow state) is treated as a Jira name. */
 export declare function resolveStatusFilter(value: string | undefined): StatusFilterResolution;
-/** A parsed `--map` as a flat record: each recognized Jira field key (see the list
- * above) holds its pm target. The target is `skip` or `ignore` to drop the field,
- * or any value for the `type` and `status` pins, so custom workflows work. */
-export type FieldMap = Record<string, string>;
 /**
  * Parse a `--map` value into a jiraField→pmField lookup.
  *
@@ -521,6 +541,14 @@ export interface ImportFailure {
     op: "create";
     message: string;
 }
+/** What an import did with relations: how many it wrote and left out, and at most {@link LEFT_OUT_LIMIT} of those with their reasons. Absent when the issues had none. */
+export interface RelationReport {
+    relations?: number;
+    relations_left_out?: {
+        count: number;
+        relations: RelationLeftOut[];
+    };
+}
 /**
  * The bound `commitItemMutations` signature the atomic path calls. Resolved
  * once per process via a dynamic `import("@unbrained/pm-cli/sdk")`; injectable
@@ -577,9 +605,16 @@ export declare function deriveAtomicTransactionId(jql: string, issueKeys: readon
  * the input and prepends the normalized prefix when absent, so the token
  * (already lowercase) round-trips deterministically. The `options` bag mirrors
  * the exact `pm create` flags the non-atomic path uses
- * (title/type/status/priority/description/body/deadline/tags).
+ * (title/type/status/priority/description/body/deadline/tags), plus the planned
+ * relations so that they are part of the same transaction.
  */
-export declare function buildAtomicCreateMutation(item: IssueToItem, jiraKey: string, transactionId: string, idPrefix: string, normalizeItemId: (input: string, prefix: string) => string): BulkItemCreateMutation;
+export declare function buildAtomicCreateMutation(item: IssueToItem, jiraKey: string, transactionId: string, idPrefix: string, normalizeItemId: (input: string, prefix: string) => string, relations?: ItemRelations): BulkItemCreateMutation;
+/** The relations planned for an atomic import: the created issues in an order that creates every target first, and the options of each of them. */
+export interface AtomicRelationPlan {
+    order: readonly AtomicIssue[];
+    edges: readonly RelationEdge[];
+    options: ReadonlyMap<string, ItemRelations>;
+}
 /**
  * Commit every imported create in one atomic, crash-recoverable transaction
  * via the official `commitItemMutations` SDK helper. Failures request delete
@@ -661,6 +696,8 @@ export interface ImportRunOptions {
      * exercised offline against a real tracker.
      */
     issues?: JiraIssue[];
+    /** Relations already planned for the atomic creates, in an order that creates every target before the item that refers to it. */
+    relations?: AtomicRelationPlan;
 }
 /**
  * Fetch and map a bounded Jira Cloud query, then import the selected PM items.
@@ -688,6 +725,11 @@ export declare function runImport(options: Record<string, unknown>, pmRoot: Jira
 } | {
     failed?: number;
     failures?: ImportFailure[];
+    relations?: number;
+    relations_left_out?: {
+        count: number;
+        relations: RelationLeftOut[];
+    };
     success: boolean;
     synced: number;
     imported: number;
@@ -732,6 +774,10 @@ export declare function certifyPmItems(candidate: unknown): Promise<PmItem[]>;
  * @returns Certified item rows with bodies and all lifecycle states.
  */
 export declare function readPmItems(pmRoot: JiraPersistenceTarget): Promise<PmItem[]>;
+type AtomicIssue = {
+    issue: JiraIssue;
+    item: IssueToItem;
+};
 /** The fields of an update. The type is sent with `--rich` only, and the description stays out while a linked item has words but no body: then nobody knows whether Jira's text was cleared. */
 export interface JiraPlannedPayload {
     fields: Omit<JiraCreatePayload["fields"], "issuetype" | "description"> & Partial<Pick<JiraCreatePayload["fields"], "issuetype" | "description">>;

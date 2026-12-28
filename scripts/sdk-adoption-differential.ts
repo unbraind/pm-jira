@@ -34,6 +34,9 @@ function withoutRefusals(result: { summary?: string }): Record<string, unknown> 
   return { ...rest, summary: withoutRefusal(String(result.summary)) };
 }
 
+/** Baselines before the import of relations do not ask for the two fields that hold them. */
+const withoutRelationFields = (value: unknown): unknown => JSON.parse(JSON.stringify(value).replaceAll(/(?:,|%2C)parent(?:,|%2C)issuelinks/gu, ""));
+
 const ref = process.env.PM_JIRA_BASELINE_REF || "origin/main";
 const repositories = [process.cwd(), ...process.argv.slice(2).map(value => resolve(value))];
 const scratch = await mkdtemp(join(tmpdir(), "jira-sdk-differential-"));
@@ -122,7 +125,7 @@ try {
         const { lines: diagnostics, restore } = captureConsoleErrors();
         try {
           const answer = await harness.runCommand({ command: "jira sync", pmRoot: fixtureRoot, options });
-          results.push({ result: answer.result, diagnostics });
+          results.push(withoutRelationFields({ result: answer.result, diagnostics }));
         } finally { restore(); }
       }
       assert.deepEqual(results[1], results[0]);

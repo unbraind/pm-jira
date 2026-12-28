@@ -144,7 +144,7 @@ pull stays focused on active work (the historical default).
 `--map` accepts a comma list of `jiraField=pmTarget` pairs. Recognized Jira-side
 keys: `status`, `statuscategory`, `priority`, `issuetype` (alias `type`),
 `labels`, `fixversions`, `components`, `sprint`/`sprints`/`customfield_10020`,
-`assignee`, `duedate`. Imported tags include `component:<name>` from Jira
+`assignee`, `duedate`, `parent`, `issuelinks`. Imported tags include `component:<name>` from Jira
 components and `sprint:<name>` from Jira's common Sprint custom field
 (`customfield_10020`) when present; set noisy context fields to `skip` or
 `ignore` to suppress them. Examples:
@@ -175,6 +175,29 @@ title / body / status / priority / labels / due-date only). This prevents a
 silent expectation that attachment or comment data came across.
 
 ### Exporter: `pm jira export`
+
+#### Parents and links
+
+An import keeps what an issue belongs to and what it waits for:
+
+| Jira | pm |
+| --- | --- |
+| Parent (epic, story or task above the issue) | `parent` of the item |
+| A link type named "Blocks", or described as "blocks" / "is blocked by" | dependency `blocked_by` on the blocked item |
+| A link type named "Relates", or described as "relates to" | dependency `related` |
+
+Only items that this import creates get relations. An item that was there before
+stays as it is: when a new issue blocks it, the new item stores `blocks`. The other
+issue must be in the tracker, imported now or before. The result counts the written
+`relations` and names up to 20 of the `relations_left_out` with the reason: not in
+the tracker, another link type, a circle, or refused by pm. Both fields are absent when
+the issues have no relations. A refused relation never costs an item.
+
+An ordinary import writes the relations after the items. If its process is killed in
+between, the next import leaves these items alone and their relations stay missing.
+With `--atomic` they are part of the same transaction, and an interrupted import
+resumes with those that it had planned. Turn relations off with
+`--map "parent=skip,issuelinks=skip"`.
 
 Local selection uses the public in-process SDK `listAllComplete` with bodies,
 all lifecycle states, strict source reads and unbounded output. Commands

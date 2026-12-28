@@ -1,0 +1,29 @@
+id: pm-jira-import-relations
+title: Import parents and blockers from Jira
+description: "The import reads what an issue belongs to and what it waits for: the parent, blocking links and related issues become relations of the new items. Before, a Jira project arrived as a flat list."
+type: Feature
+status: closed
+priority: 2
+tags: []
+created_at: "2026-12-28T05:07:46.391Z"
+updated_at: "2026-12-28T07:04:32.305Z"
+closed_at: "2026-12-28T07:04:30.290Z"
+completed_at: "2026-12-28T07:04:30.290Z"
+author: pi-agent
+acceptance_criteria: "Epic, story and task keep their hierarchy; a blocker blocks in pm; items from before stay byte for byte the same; a refused relation never costs an item; --atomic writes relations in the same transaction; an export after the import sends nothing"
+resolution: "A planner turns parent and issuelinks into the kinds of pm's registry; the ordinary import writes them after the items, the atomic one inside each create, targets first"
+expected_result: A Jira project arrives with its hierarchy and its blockers
+actual_result: Nine new tests against a real tracker and 209 neighbouring ones pass
+comments[1]{created_at,author,text}:
+  "2026-12-28T05:11:56.637Z",pi-glm,"Plan after reading the import, the atomic reconciliation and the SDK: the registry has blocked_by (inverse blocks), parent and related (alias related_to); there is no kind for Relates or Duplicates. Ordinary mode creates items first, then writes parent / dep=id=<id>,kind=<kind> on the items this run created with update, so a refusal costs only the relation. --atomic folds the same options into the creates, ordered so that every target exists before its holder is created; a circle among new items cannot be ordered there and is left out. Verified on a scratch tracker that commitItemMutations commits creates with parent and dep, and that a refused step compensates earlier creates, hence the ordering."
+files[4]{path,scope,note}:
+  index.ts,project,ordinary and atomic import
+  persistence.ts,project,update
+  relations.ts,project,"plans, orders and writes the relations"
+  test/relations.test.ts,project,nine tests
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test test/relations.test.ts,project,claude-orchestrator,"2026-12-28T07:04:27.994Z",local_mutation,feat/import-relations
+docs[1]{path,scope,note}:
+  README.md,project,Parents and links
+close_reason: "Parents, blockers and related issues arrive"
+body: ""
