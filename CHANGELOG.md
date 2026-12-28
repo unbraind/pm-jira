@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Import parents and blockers from Jira ([pm-jira-import-relations](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/features/pm-jira-import-relations.toon))
+
 ### Fixed
 
 - An export links new issues and updates only what changed ([pm-jira-export-round-trip](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/issues/pm-jira-export-round-trip.toon))

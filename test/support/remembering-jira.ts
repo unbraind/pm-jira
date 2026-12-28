@@ -3,9 +3,18 @@ import https from "node:https";
 import type { TestContext } from "node:test";
 import { PmClient } from "@unbrained/pm-cli/sdk";
 import extension, { type ExportPushResult, type JiraIssue } from "../../index.ts";
+import type { RelationLeftOut } from "../../relations.ts";
 import { initFixture, isolatedFixtureEnv, jiraHarness, readRequestBody, scratchDir, startFixtureServer, trustedFixtureCertificate, useFixtureCredentials } from "./runtime.ts";
 
-/** Start a Jira with the given issues and a tracker beside it. `created` replaces the answer to the next create, after the issue exists. */
+/** The counts an import reports: the items it created, the relations it wrote and those it left out. */
+export interface ImportResult {
+  imported: number;
+  relations: number;
+  relations_left_out: { count: number; relations: RelationLeftOut[] };
+  transactionId?: string;
+}
+
+/** Start a Jira with the given issues and a tracker beside it. `created` replaces the answer to the next create, after the issue exists. `importing` takes the importer's options; `atomic` selects the atomic mode. */
 export async function rememberingJira(t: TestContext, issues: JiraIssue[]) {
   const root = scratchDir(t, "jira-remember-");
   initFixture(root, isolatedFixtureEnv(root, "fixture"));
@@ -34,7 +43,7 @@ export async function rememberingJira(t: TestContext, issues: JiraIssue[]) {
   const at = { pmRoot: root, global: { json: true } };
   return {
     root, pm, issues, sent, said, next, host,
-    importing: () => harness.runImporter({ importer: "jira", ...at, options: { project: "DEMO", host } }),
+    importing: async (options: Record<string, unknown> = {}) => (await harness.runImporter({ importer: "jira", ...at, options: { project: "DEMO", host, ...options } })).result as ImportResult,
     push: async (options: Record<string, unknown> = {}) => (await harness.runExporter({ exporter: "jira", ...at, options: { project: "DEMO", host, push: true, "update-existing": true, ...options } })).result as ExportPushResult,
     items: async () => (await pm.listAllComplete({ includeBody: true })).items.sort((a, b) => a.title.localeCompare(b.title)),
   };

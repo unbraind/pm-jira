@@ -20,6 +20,23 @@ const numbers = new Set(["max-results", "limit", "offset"]);
 const text = new Set(Object.values(JIRA_OPTION_TABLE).flat().filter(key => !numbers.has(key)));
 const validated = new WeakSet<object>();
 
+/** A parsed `--map` as a flat record: each recognized Jira field key holds its pm target, which is `skip` or `ignore` to drop the field. */
+export type FieldMap = Record<string, string>;
+
+/**
+ * Whether a `--map` marks any of the given fields as skipped ("skip"/"ignore").
+ *
+ * @param fieldMap - The parsed field map (may be undefined).
+ * @param keys - The jira-side field keys to check.
+ * @returns True when at least one key is mapped to skip/ignore.
+ */
+export function fieldMapSkips(fieldMap: FieldMap | undefined, ...keys: string[]): boolean {
+  return keys.some((key) => {
+    const value = fieldMap?.[key]?.toLowerCase();
+    return value === "skip" || value === "ignore";
+  });
+}
+
 /** Emit a redacted SDK usage error and concrete remedy without reflecting option values. */
 function invalidOption(): never {
   throw createPmCliExpectedError("Supplied Jira options must contain meaningful values. Omit unused options, or supply a nonblank value of the documented type; guards cannot be disabled with blank values. See command --help.", {
