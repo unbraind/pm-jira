@@ -1965,6 +1965,29 @@ async function reconcileAtomicImport(persistence, jql, filtered, initialLocal, o
 async function existingJiraUrls(pmRoot) {
     return indexJiraItems(await readPmItems(pmRoot)).urls;
 }
+/** A tag as a Jira label, which cannot contain spaces. */
+function jiraLabel(tag) {
+    return tag.replace(/\s+/g, "-");
+}
+/** The key of the issue that an item is linked to. Old items can have the marker in their body. */
+function linkedKey(item) {
+    return (extractJiraKey(item.description) ?? extractJiraKey(item.body))?.key;
+}
+/** What Jira gets as description: the body of a linked item, or the only text of another one. The link marker is no text of the item. */
+function jiraText(item) {
+    if (extractJiraKey(item.description))
+        return item.body ?? "";
+    return extractJiraKey(item.body) ? item.body.replace(JIRA_MARKER, "").trim() : item.body || item.description || "";
+}
+/** A title without the key that the import puts in front. Older exports sent it to Jira, so it can stand there more than once. */
+function titleWithoutKey(title, key) {
+    if (!key)
+        return title;
+    let start = 0;
+    while (title.startsWith(`[${key}] `, start))
+        start += key.length + 3;
+    return title.slice(start);
+}
 /** Convert a pm item to a Jira create payload. `projectKey` is optional so the
  * transform stays pure/testable; the exporter requires it before POSTing.
  * Accepts either a bare projectKey (back-compat) or a PayloadOptions object. A missing
@@ -1975,8 +1998,8 @@ export function itemToJiraPayload(item, projectKeyOrOptions) {
         ? { projectKey: projectKeyOrOptions }
         : projectKeyOrOptions ?? {};
     const { projectKey, fieldMap, richMapping } = opts;
-    const summary = (item.title ?? "(untitled)").trim() || "(untitled)";
-    const bodyText = item.body || item.description || "";
+    const summary = titleWithoutKey((item.title ?? "(untitled)").trim(), linkedKey(item)) || "(untitled)";
+    const bodyText = jiraText(item);
     for (const marker of bodyText.matchAll(JIRA_MARKERS))
         checkedJiraUrl(marker[2]);
     const issuetypeName = richMapping
@@ -1987,7 +2010,7 @@ export function itemToJiraPayload(item, projectKeyOrOptions) {
         summary,
         description: plainTextToAdf(bodyText),
         issuetype: { name: issuetypeName },
-        labels: (item.tags ?? []).map((t) => t.replace(/\s+/g, "-")),
+        labels: (item.tags ?? []).map(jiraLabel),
     };
     if (richMapping && item.priority !== undefined) {
         fields.priority = { name: mapPmPriorityToJira(item.priority) };
@@ -2006,6 +2029,11 @@ export function buildExportPlan(items, baseUrl, opts = {}) {
             richMapping: opts.richMapping,
         });
         if (provenance) {
+            // Without --rich every payload says Task, which must not turn an existing story into one.
+            if (!opts.richMapping)
+                delete payload.fields.issuetype;
+            if (!item.body && item.description?.replace(JIRA_MARKER, "").trim())
+                delete payload.fields.description;
             return {
                 op: "update",
                 itemId: item.id,
@@ -2013,6 +2041,7 @@ export function buildExportPlan(items, baseUrl, opts = {}) {
                 method: "PUT",
                 endpoint: `${cleanBase}/rest/api/3/issue/${provenance.key}`,
                 payload,
+                ...(opts.richMapping && (opts.fieldMap?.["issuetype"] ?? opts.fieldMap?.["type"]) ? { typeIsMapped: true } : {}),
             };
         }
         return {
@@ -2037,7 +2066,7 @@ export function previewJiraExport(plan, contract) {
     return plan.entries.filter(entry => entry.op === "create").map(entry => compileExportCreate(entry, contract).preview);
 }
 /** Validate every create against metadata before writes, omitting optional empties and isolating HTTP failures. */
-export async function runExportPush(plan, opts, deps = { post: httpsPost, put: httpsPut }) {
+export async function runExportPush(plan, opts, { post, put, get, link, logError = (message) => { console.error(message); } } = { post: httpsPost, put: httpsPut, get: httpsGet }) {
     for (const entry of plan.entries)
         checkedJiraUrl(entry.endpoint);
     let entries = plan.entries;
@@ -2067,9 +2096,9 @@ export async function runExportPush(plan, opts, deps = { post: httpsPost, put: h
     }
     const toCreate = entries.filter((e) => e.op === "create");
     const toUpdate = entries.filter((e) => e.op === "update");
-    const logError = deps.logError ?? ((message) => console.error(message));
     let created = 0;
     let updated = 0;
+    let unchanged = 0;
     let failed = 0;
     const failures = [];
     for (const entry of toCreate) {
@@ -2077,8 +2106,16 @@ export async function runExportPush(plan, opts, deps = { post: httpsPost, put: h
         try {
             if (!entry.payload)
                 throw new Error("export entry has no payload");
-            await deps.post(entry.endpoint, opts.authHeader, entry.body ?? JSON.stringify(entry.payload));
+            const answer = await post(entry.endpoint, opts.authHeader, entry.body ?? JSON.stringify(entry.payload));
             created++;
+            if (link && entry.itemId) {
+                const problem = await linkCreatedIssue(answer, plan.baseUrl, (issue) => link(entry.itemId, issue, sentText(entry.payload.fields.description)));
+                if (problem) {
+                    logError(`${ref}: ${problem}`);
+                    failures.push({ ref, op: "link", message: problem });
+                    failed++;
+                }
+            }
         }
         catch (err) {
             const message = err instanceof Error ? err.message : String(err);
@@ -2097,7 +2134,12 @@ export async function runExportPush(plan, opts, deps = { post: httpsPost, put: h
                 // Jira's edit-issue API rejects the immutable `project` field on a
                 // PUT, so strip it; only mutable fields are sent.
                 const { project: _project, ...mutableFields } = entry.payload.fields;
-                await deps.put(entry.endpoint, opts.authHeader, JSON.stringify({ fields: mutableFields }));
+                const fields = get ? changedJiraFields(mutableFields, JSON.parse(await get(`${entry.endpoint}?fields=${UPDATE_COMPARE_FIELDS}`, opts.authHeader)), plan.baseUrl, entry.typeIsMapped) : mutableFields;
+                if (Object.keys(fields).length === 0) {
+                    unchanged++;
+                    continue;
+                }
+                await put(entry.endpoint, opts.authHeader, JSON.stringify({ fields }));
                 updated++;
             }
             catch (err) {
@@ -2113,7 +2155,51 @@ export async function runExportPush(plan, opts, deps = { post: httpsPost, put: h
     // NOT PUT because --update-existing was off (back-compat). Failures are a
     // distinct, separately-counted category.
     const skipped = opts.updateExisting ? 0 : toUpdate.length;
-    return { created, updated, skipped, failed, failures };
+    return { created, updated, unchanged, skipped, failed, failures };
+}
+const UPDATE_COMPARE_FIELDS = "summary,description,status,priority,labels,components,assignee,fixVersions,issuetype,customfield_10020";
+/** Link the issue that Jira named in its answer. Returns what is left to do by hand when that fails, because the issue exists and the next push would create another one. */
+async function linkCreatedIssue(answer, baseUrl, link) {
+    let key;
+    try {
+        ({ key } = JSON.parse(answer));
+    }
+    catch { /* The message below covers an answer that is no JSON. */ }
+    if (typeof key !== "string" || !/^[A-Z][A-Z0-9]+-\d+$/.test(key))
+        return "Jira created an issue but did not name it. Look for it there and add the line \"Jira <KEY>: <url>\" to the item's description before the next push.";
+    const issue = { key, url: `${baseUrl}/browse/${key}` };
+    try {
+        await link(issue);
+        return undefined;
+    }
+    catch (error) {
+        return `Created ${key}, but the item could not be linked to it: ${error.message} Add the line "${jiraProvenance(key, issue.url)}" to its description before the next push.`;
+    }
+}
+/** The text of a description that was sent. A create contract can ask for a plain string. */
+function sentText(description) {
+    return typeof description === "string" ? description : adfToPlainText(description);
+}
+/** The fields of an update that differ from what Jira shows. Jira's values are read through the import, so formatting, issue types and tags that the import derived do not count as changes. */
+function changedJiraFields(wanted, current, baseUrl, typeIsMapped = false) {
+    const { summary, description, labels, issuetype, priority, ...others } = wanted;
+    const shown = issueToItem(current, baseUrl), own = current.fields.labels ?? [];
+    // pm keeps tags in lower case, so two spellings of a label are one tag. A label that Jira has keeps its spelling.
+    const lower = (label) => label.toLowerCase();
+    const shownLabels = new Set(own.map(lower)), derived = new Set(shown.tags.map((tag) => lower(jiraLabel(tag))));
+    // The import names these by a prefix, so they are recognized after Jira changed the assignee or the sprint as well.
+    const isLabel = (tag) => shownLabels.has(tag) || !(derived.has(tag) || /^(?:assignee|component|sprint):/.test(tag));
+    const tags = new Set(labels.map(lower));
+    const kept = own.filter((label) => tags.has(lower(label))), added = labels.filter((label) => isLabel(lower(label)) && !shownLabels.has(lower(label)));
+    const text = (value) => adfToPlainText(value).trim();
+    return {
+        ...others,
+        ...(summary !== current.fields.summary ? { summary } : {}),
+        ...(description && text(description) !== text(plainTextToAdf(shown.body)) ? { description } : {}),
+        ...(kept.length < own.length || added.length > 0 ? { labels: [...kept, ...added] } : {}),
+        ...(issuetype && issuetype.name !== (typeIsMapped ? current.fields.issuetype?.name : mapPmTypeToJira(shown.type)) ? { issuetype } : {}),
+        ...(priority && priority.name !== mapPmPriorityToJira(shown.priority) ? { priority } : {}),
+    };
 }
 function isTruthyEnv(value) {
     if (!value)
@@ -2374,7 +2460,8 @@ export default defineExtension({
             const updateExistingFlag = readBooleanOption(options, "update-existing");
             const project = readStringOptionAliased(options, "project", "project-key");
             const fieldMap = parseFieldMap(readStringOptionAliased(options, "map", "field-map"));
-            const items = await readPmItems(bindJiraHostInvocation(ctx));
+            const persistence = bindJiraHostInvocation(ctx);
+            const items = await readPmItems(persistence);
             // --dry-run: build and PRINT the exact Jira mutations that WOULD be made
             // from the current pm items, without resolving creds or hitting the
             // network. Uses --host if given else a placeholder base so the endpoint
@@ -2435,10 +2522,10 @@ export default defineExtension({
                         throw createCommandError(input.remediation, EXIT_CODE.USAGE);
                     createContract = input.value;
                 }
-                const { created, updated, skipped, failed, failures } = await runExportPush(plan, { authHeader: creds.authHeader, updateExisting, createContract });
+                const { created, updated, unchanged, skipped, failed, failures } = await runExportPush(plan, { authHeader: creds.authHeader, updateExisting, createContract }, { post: httpsPost, put: httpsPut, get: httpsGet, link: (id, { key, url }, sent) => persistence.link(id, jiraProvenance(key, url), sent) });
                 console.error(`Created ${created} issue(s) in Jira project ${project}.` +
                     (updateExisting
-                        ? ` Updated ${updated} existing issue(s).`
+                        ? ` Updated ${updated} existing issue(s), ${unchanged} had no changes.`
                         : skipped > 0
                             ? ` Skipped ${skipped} item(s) that already have a Jira key (pass --update-existing to PUT them).`
                             : "") +
@@ -2448,7 +2535,7 @@ export default defineExtension({
                     // but only after the whole batch was attempted and reported.
                     throw createCommandError(`pm jira export --push failed: all ${failed} item(s) errored (see above).`);
                 }
-                return { pushed: true, created, updated, skipped, failed, failures, project };
+                return { pushed: true, created, updated, unchanged, skipped, failed, failures, project };
             }
             const baseUrl = readStringOption(options, "host") ??
                 (process.env["JIRA_BASE_URL"]?.trim() || JIRA_PREVIEW_BASE);

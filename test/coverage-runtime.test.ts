@@ -193,6 +193,9 @@ const JIRA_ENV = {
   JIRA_API_TOKEN: "tok",
 };
 
+/** What Jira shows before an update: a title that every item of these tests changes. */
+const SHOWN_ISSUE = { statusCode: 200, body: JSON.stringify({ key: "PROJ-9", fields: { summary: "Before", status: { name: "To Do" } } }) };
+
 const getHarness = jiraHarnessFactory(extension);
 
 function preflightContext(command: string, options: Record<string, unknown> = {}): PreflightOverrideContext {
@@ -512,6 +515,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
     const restore = installHttpsMock((request) => {
       if (request.method === "POST") return { statusCode: 201, body: '{"key":"PROJ-100"}' };
       if (request.method === "PUT") return { statusCode: 200, body: '{"updated":true}' };
+      if (request.method === "GET") return SHOWN_ISSUE;
       return { statusCode: 500, body: "nope" };
     });
     try {
@@ -527,6 +531,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
 
     const restorePut400 = installHttpsMock((request) => {
       if (request.method === "PUT") return { statusCode: 400, body: "cannot edit" };
+      if (request.method === "GET") return SHOWN_ISSUE;
       return { statusCode: 201, body: "{}" };
     });
     try {
@@ -831,7 +836,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
 
         const restore = installHttpsMock((request) => {
           if (request.method === "POST") return { statusCode: 201, body: '{"key":"PROJ-200"}' };
-          return { statusCode: 204, body: "" };
+          return request.method === "GET" ? SHOWN_ISSUE : { statusCode: 204, body: "" };
         });
         try {
           const { result } = await ext.runExporter({
@@ -850,8 +855,8 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
             pmRoot: root,
           });
           const upd = updated.result as { created: number; updated: number };
-          assert.equal(upd.created, 1);
-          assert.equal(upd.updated, 1);
+          assert.equal(upd.created, 0, "the first push linked the item");
+          assert.equal(upd.updated, 2);
         } finally {
           restore();
         }
@@ -862,10 +867,10 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
             () =>
               ext.runExporter({
                 exporter: "jira",
-                options: { push: true, project: "PROJ" },
+                options: { push: true, project: "PROJ", "update-existing": true },
                 pmRoot: root,
               }),
-            /all 1 item\(s\) errored/,
+            /all 2 item\(s\) errored/,
           );
         } finally {
           restoreFail();
@@ -884,7 +889,7 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
     await withHttpsMock(
       () => {
         posts += 1;
-        if (posts === 1) return { statusCode: 201, body: "{}" };
+        if (posts === 1) return { statusCode: 201, body: '{"key":"PROJ-1"}' };
         return { statusCode: 400, body: "nope" };
       },
       async () => {

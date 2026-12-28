@@ -234,16 +234,25 @@ pm jira export --project PROJ --update-existing --dry-run
 | `--host` | string | `$JIRA_BASE_URL` | Jira base URL override. |
 | `--push` | boolean | `false` | POST payloads to Jira (requires credentials + `--project`). |
 
-Items whose description carries a `Jira <KEY>: <url>` provenance marker (added on
-import) are matched back to their upstream issue and become an `update` (PUT):
+Items whose description carries a `Jira <KEY>: <url>` provenance marker are matched
+back to their upstream issue and become an `update` (PUT). The import adds the marker,
+and `--push` adds it to an item as soon as Jira has created its issue, in front of the
+item's own words. If that fails, the push reports the line that you have to add before
+the next push, because Jira cannot tell that it has the issue already.
 
 - **By default** (`--push` alone) those items are **skipped** so a re-export
   never duplicates or unexpectedly mutates an existing Jira issue — only items
   without a key are created. `--dry-run` shows them as `SKIP`.
 - **With `--update-existing`** each matched item is PUT to Jira's edit-issue
-  endpoint (`/rest/api/3/issue/<KEY>`) with its changed fields (the immutable
-  `project` field is stripped, as Jira's edit API rejects it). `--dry-run` shows
-  them as `UPDATE PUT ...` so you can review the exact mutations offline first.
+  endpoint (`/rest/api/3/issue/<KEY>`) with its changed fields only. The push reads
+  the issue first, and an issue that shows the same values already gets no request.
+  These do not count as changes: the `[KEY] ` in front of an imported title, tags
+  that the import made of versions, components, sprints and the assignee, and
+  formatting of a description whose words are the same. The issue type and the
+  priority are sent with `--rich` only. pm's values also replace those that a
+  `--create-contract` gave the issue. While a linked item has words beside its
+  marker but no body, the text in Jira stays as it is. `--dry-run` works offline, so its
+  `UPDATE PUT ...` lines show every field that can be sent.
 
 ### Command: `pm jira validate`
 

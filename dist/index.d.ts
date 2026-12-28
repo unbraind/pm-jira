@@ -732,6 +732,10 @@ export declare function certifyPmItems(candidate: unknown): Promise<PmItem[]>;
  * @returns Certified item rows with bodies and all lifecycle states.
  */
 export declare function readPmItems(pmRoot: JiraPersistenceTarget): Promise<PmItem[]>;
+/** The fields of an update. The type is sent with `--rich` only, and the description stays out while a linked item has words but no body: then nobody knows whether Jira's text was cleared. */
+export interface JiraPlannedPayload {
+    fields: Omit<JiraCreatePayload["fields"], "issuetype" | "description"> & Partial<Pick<JiraCreatePayload["fields"], "issuetype" | "description">>;
+}
 /** Jira issue fields emitted after the local corpus has passed certification. */
 export interface JiraCreatePayload {
     fields: {
@@ -771,7 +775,9 @@ export interface ExportPlanEntry {
     existingKey?: string;
     method: "POST" | "PUT";
     endpoint: string;
-    payload: JiraCreatePayload;
+    payload: JiraPlannedPayload;
+    /** Set when `--map` names the issue type, which is then compared as it is and not through pm's types. */
+    typeIsMapped?: boolean;
 }
 /** An export for one base URL and project, with exactly one entry per item. */
 export interface ExportPlan {
@@ -791,6 +797,13 @@ export declare function buildExportPlan(items: PmItem[], baseUrl: string, opts?:
 export interface ExportPushDeps {
     post: (url: string, authHeader: string, payload: string) => Promise<string>;
     put: (url: string, authHeader: string, payload: string) => Promise<string>;
+    /** Reads an issue before its update, so that only changed fields are sent. Without it an update sends every field. */
+    get?: (url: string, authHeader: string) => Promise<string>;
+    /** Saves the link to a new issue in its item. Without it the next push creates the issue again. */
+    link?: (itemId: string, issue: {
+        key: string;
+        url: string;
+    }, sent: string) => Promise<void>;
     /** Where per-item failures are logged. Injectable so tests don't have to
      * monkey-patch the global `console.error`. Defaults to `console.error`. */
     logError?: (message: string) => void;
@@ -800,7 +813,7 @@ export interface ExportPushDeps {
 export interface ExportPushFailure {
     /** pm item id when known, else the create endpoint / existing Jira key. */
     ref: string;
-    op: "create" | "update";
+    op: "create" | "update" | "link";
     message: string;
 }
 /** Counted outcome of a pushed export. `skipped` counts items that already carry a Jira
@@ -808,6 +821,8 @@ export interface ExportPushFailure {
 export interface ExportPushResult {
     created: number;
     updated: number;
+    /** Linked items whose issue shows the same values already, so nothing was sent. */
+    unchanged: number;
     /** Items already carrying a Jira key, not PUT because --update-existing was off. */
     skipped: number;
     /** Items whose create/update API call FAILED and were isolated. */
@@ -821,7 +836,7 @@ export declare function runExportPush(plan: ExportPlan, opts: {
     authHeader: string;
     updateExisting: boolean;
     createContract?: unknown;
-}, deps?: ExportPushDeps): Promise<ExportPushResult>;
+}, { post, put, get, link, logError }?: ExportPushDeps): Promise<ExportPushResult>;
 /** Read-only decision describing whether the configured write mirror would act. */
 export interface PushOnWriteDecision {
     shouldPush: boolean;

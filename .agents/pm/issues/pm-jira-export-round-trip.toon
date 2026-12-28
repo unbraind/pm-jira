@@ -1,0 +1,29 @@
+id: pm-jira-export-round-trip
+title: An export links new issues and updates only what changed
+description: "Every pm jira export --push created all items without a Jira key again, because the key of the new issue was thrown away. An update with --update-existing sent every field: it renamed Title to [KEY] Title, turned stories and epics into tasks, made labels of versions, components, sprints and assignees, replaced formatted descriptions by plain text and wrote the link marker into empty ones."
+type: Issue
+status: closed
+priority: 0
+tags[2]: data-loss,export
+created_at: "2026-12-28T03:51:50.400Z"
+updated_at: "2026-12-28T03:51:59.054Z"
+closed_at: "2026-12-28T03:51:57.518Z"
+completed_at: "2026-12-28T03:51:57.518Z"
+author: claude-orchestrator
+estimated_minutes: 180
+acceptance_criteria: A second push creates nothing; an unchanged item sends nothing; an update sends changed fields only; a failure to link says what is left to do; callers of the SDK function without the new dependencies see the old behaviour
+repro_steps: "Import a story, create an item in pm, run pm jira export --push --project KEY --update-existing twice, and look at the issues"
+resolution: "The push saves the link to a new issue in its item, and reads an issue before an update to send only the differences"
+expected_result: "Push, push, import changes nothing that nobody changed"
+actual_result: Seven new tests and the neighbouring suites pass
+files[4]{path,scope,note}:
+  index.ts,project,"linkCreatedIssue, changedJiraFields, jiraText"
+  persistence.ts,project,link
+  test/export-round-trip.test.ts,project,seven tests
+  test/support/remembering-jira.ts,project,a Jira that keeps its issues
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  node --test test/export-round-trip.test.ts,project,claude-orchestrator,"2026-12-28T03:51:56.132Z",local_mutation,fix/export-round-trip
+docs[1]{path,scope,note}:
+  README.md,project,Link and changed fields
+close_reason: Exports and imports can follow each other
+body: Proven against a simulated Jira that keeps its issues.

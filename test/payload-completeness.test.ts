@@ -103,7 +103,7 @@ test("seed 0x454d5054: MUST-ALLOW optional empties and MUST-REFUSE required empt
       const payload = JSON.parse(body) as { fields: Record<string, unknown> };
       const accepted = current.fields.every(field => accepts(field, payload.fields[field.id]));
       posts.push({ fields: payload.fields, accepted }); response.setHeader("Content-Type", "application/json"); response.setHeader("Connection", "close");
-      response.statusCode = accepted ? 201 : 400; response.end(JSON.stringify(accepted ? { key: "DEMO-99" } : { errorMessages: ["schema refusal"] }));
+      response.statusCode = accepted ? 201 : 400; response.end(JSON.stringify(accepted ? {} /* Without a key the item stays unlinked, so every round creates. */ : { errorMessages: ["schema refusal"] }));
     });
   });
   const host = await startFixtureServer(t, server);
