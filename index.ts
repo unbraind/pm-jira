@@ -311,8 +311,9 @@ export interface StatusFilterResolution {
   pmStatus?: PmStatus;
 }
 
-// Distinguish status input that should become a pm-side post-filter from a raw
-// Jira status name that should only be applied server-side in JQL.
+/** Distinguish status input that should become a pm-side post-filter from a raw
+ * Jira status name that should only be applied server-side in JQL. A value that
+ * names no pm status (such as a custom workflow state) is treated as a Jira name. */
 export function resolveStatusFilter(value: string | undefined): StatusFilterResolution {
   const raw = value?.trim();
   if (!raw) return { mode: "none" };
@@ -331,6 +332,9 @@ export function resolveStatusFilter(value: string | undefined): StatusFilterReso
 // values are accepted for type/status pins so custom workflows work.
 // ---------------------------------------------------------------------------
 
+/** A parsed `--map` as a flat record: each recognized Jira field key (see the list
+ * above) holds its pm target. The target is `skip` or `ignore` to drop the field,
+ * or any value for the `type` and `status` pins, so custom workflows work. */
 export type FieldMap = Record<string, string>;
 
 const KNOWN_MAP_KEYS = new Set([
@@ -1106,6 +1110,9 @@ export async function runTransitionPlan(options: Record<string, unknown>): Promi
 // token or email. Booleans + a redacted host preview only.
 // ---------------------------------------------------------------------------
 
+/** Credential readiness of one invocation, reported without any secret value: only
+ * booleans, the source of the base URL, the names of the missing variables and a
+ * hostname-only preview that is safe to print. */
 export interface CredDiagnostics {
   ready: boolean;
   baseUrlPresent: boolean;
@@ -1118,6 +1125,9 @@ export interface CredDiagnostics {
   missing: string[];
 }
 
+/** Decide whether the Jira credentials are present for an invocation, taking the base
+ * URL from --host ahead of JIRA_BASE_URL. Makes no network call and never returns
+ * the token or the email. */
 export function diagnoseCreds(
   options: Record<string, unknown>,
   envLike: NodeJS.ProcessEnv = process.env
@@ -1174,6 +1184,8 @@ export function diagnoseCreds(
 // as `dryRun` and --push as `push`; readBooleanOption already reads both forms.
 // ---------------------------------------------------------------------------
 
+/** True when the command will reach Jira over the network, which is when the
+ * credential gate applies. A dry run never counts, whatever the command. */
 export function isMutatingJiraInvocation(
   command: string,
   options: Record<string, unknown>
@@ -1194,6 +1206,8 @@ export function isMutatingJiraInvocation(
   }
 }
 
+/** True when a mutating invocation lacks ready credentials; the caller then stops
+ * it before any work and reports {@link jiraPreflightErrorMessage}. */
 export function jiraPreflightShouldFailFast(
   command: string,
   options: Record<string, unknown>,
@@ -1203,8 +1217,8 @@ export function jiraPreflightShouldFailFast(
   return !diagnoseCreds(options, envLike).ready;
 }
 
-// Build the actionable fail-fast message. Mirrors resolveCreds' guidance and
-// never echoes any secret value — only the names of the missing variables.
+/** Build the actionable fail-fast message. Mirrors resolveCreds' guidance and
+ * never echoes any secret value — only the names of the missing variables. */
 export function jiraPreflightErrorMessage(
   command: string,
   diag: CredDiagnostics
@@ -1223,12 +1237,13 @@ export function jiraPreflightErrorMessage(
 // HTTP helpers using Node.js native https module
 // ---------------------------------------------------------------------------
 
-// Classify a non-2xx Jira REST response into an actionable error message.
-// Auth failures (401/403) get a dedicated, prescriptive message that names the
-// likely root causes (expired/revoked token, wrong email, MFA/API-token
-// mismatch, missing scopes) and points at the token-management URL — so a
-// generic "Jira API error 401" never leaves a user guessing. Other status codes
-// fall through to the compact body preview. Pure + offline-testable.
+/** Classify a non-2xx Jira REST response into an actionable error message.
+ * Auth failures (401/403) get a dedicated, prescriptive message that names the
+ * likely root causes (expired/revoked token, wrong email, MFA/API-token
+ * mismatch, missing scopes) and points at the token-management URL — so a
+ * generic "Jira API error 401" never leaves a user guessing. Other status codes
+ * fall through to the compact body preview, the first 200 characters when the
+ * body is text. Pure + offline-testable. */
 export function classifyHttpError(statusCode: number | undefined, body: unknown): string {
   const code = statusCode ?? 0;
   const snippet = typeof body === "string" ? body.slice(0, 200) : "";
@@ -1406,6 +1421,8 @@ async function fetchAllJiraIssues(
 // Issue -> pm create args (pure; testable)
 // ---------------------------------------------------------------------------
 
+/** The create arguments derived from one Jira issue. `description` carries only the
+ * provenance marker, and `jiraKey`/`jiraUrl` keep the issue addressable afterwards. */
 export interface IssueToItem {
   title: string;
   status: PmStatus;
@@ -1419,11 +1436,18 @@ export interface IssueToItem {
   jiraUrl: string;
 }
 
+/** The per-import overrides {@link issueToItem} honors: a Jira status name → pm status
+ * table and a `--map`. Both are optional. */
 export interface IssueMapOptions {
   statusMap?: Record<string, PmStatus>;
   fieldMap?: FieldMap;
 }
 
+/** Convert one Jira issue into pm create arguments. The status comes from a `--map`
+ * pin, else from the status name, and the status category is trusted only when the
+ * name is unknown. Labels, fix versions, components, sprints and the assignee become
+ * tags unless `--map` skips them. The third argument also accepts a bare status map
+ * for older callers. */
 export function issueToItem(
   issue: JiraIssue,
   baseUrl: string,
@@ -1902,6 +1926,8 @@ export interface IssueExtras {
   hasExtras: boolean;
 }
 
+/** Count the attachments and comments of an issue; `hasExtras` spares the caller the
+ * comparison. The comment total is preferred over the length of the returned page. */
 export function countIssueExtras(issue: JiraIssue): IssueExtras {
   const attachments = Array.isArray(issue.fields.attachment)
     ? issue.fields.attachment.length
@@ -2177,7 +2203,9 @@ interface PmItem {
   jira_url?: string;
 }
 
-// Reverse type map: pm item type -> Jira issue type name, for export.
+/** Reverse type map: pm item type -> Jira issue type name, for export. An override
+ * from `--map` wins; otherwise Bug stays Bug, Feature, Epic and Story become Story, and
+ * every other or missing type becomes Task. */
 export function mapPmTypeToJira(pmType: string | undefined, override?: string): string {
   if (override) return override;
   const t = (pmType ?? "").toLowerCase();
@@ -2537,6 +2565,8 @@ export interface JiraCreatePayload {
   };
 }
 
+/** Options of the payload transform: the project key, a `--map` and `richMapping`.
+ * Without `richMapping` every item is a Task without a priority, the historical shape. */
 export interface PayloadOptions {
   projectKey?: string;
   fieldMap?: FieldMap;
@@ -2546,9 +2576,11 @@ export interface PayloadOptions {
   richMapping?: boolean;
 }
 
-// Convert a pm item to a Jira create payload. `projectKey` is optional so the
-// transform stays pure/testable; the exporter requires it before POSTing.
-// Accepts either a bare projectKey (back-compat) or a PayloadOptions object.
+/** Convert a pm item to a Jira create payload. `projectKey` is optional so the
+ * transform stays pure/testable; the exporter requires it before POSTing.
+ * Accepts either a bare projectKey (back-compat) or a PayloadOptions object. A missing
+ * or blank title becomes "(untitled)", labels have their whitespace replaced by dashes,
+ * and every Jira marker URL in the body is validated. */
 export function itemToJiraPayload(
   item: PmItem,
   projectKeyOrOptions?: string | PayloadOptions
@@ -2585,6 +2617,9 @@ export function itemToJiraPayload(
 // of blindly POSTing). Offline-testable; powers --dry-run and the real push.
 // ---------------------------------------------------------------------------
 
+/** One Jira mutation an export would make: a POST for an item without Jira
+ * provenance, or a PUT to the existing issue for an item that carries one, so a
+ * re-export updates the issue instead of creating a duplicate. */
 export interface ExportPlanEntry {
   op: "create" | "update";
   itemId?: string;
@@ -2594,12 +2629,15 @@ export interface ExportPlanEntry {
   payload: JiraCreatePayload;
 }
 
+/** An export for one base URL and project, with exactly one entry per item. */
 export interface ExportPlan {
   baseUrl: string;
   project?: string;
   entries: ExportPlanEntry[];
 }
 
+/** Build the export plan for items without touching the network. The Jira key of an
+ * item is read from its description first and from its body second. */
 export function buildExportPlan(
   items: PmItem[],
   baseUrl: string,
@@ -2648,6 +2686,8 @@ export function buildExportPlan(
 // unit-testable offline without hitting the network.
 // ---------------------------------------------------------------------------
 
+/** The HTTP calls and the error log the push loop uses. Tests pass fakes for them so
+ * the loop runs offline. */
 export interface ExportPushDeps {
   post: (url: string, authHeader: string, payload: string) => Promise<string>;
   put: (url: string, authHeader: string, payload: string) => Promise<string>;
@@ -2656,6 +2696,8 @@ export interface ExportPushDeps {
   logError?: (message: string) => void;
 }
 
+/** One failure the push loop isolated instead of aborting the batch: the item id when
+ * known, otherwise the endpoint or Jira key, and the error message. */
 export interface ExportPushFailure {
   /** pm item id when known, else the create endpoint / existing Jira key. */
   ref: string;
@@ -2663,6 +2705,8 @@ export interface ExportPushFailure {
   message: string;
 }
 
+/** Counted outcome of a pushed export. `skipped` counts items that already carry a Jira
+ * key and were neither created nor PUT because --update-existing was off. */
 export interface ExportPushResult {
   created: number;
   updated: number;
@@ -2792,6 +2836,9 @@ function isTruthyEnv(value: string | undefined): boolean {
   return s === "1" || s === "true" || s === "yes" || s === "on";
 }
 
+/** Decide whether the onWrite hook would mirror a tracker write to Jira: only when
+ * PM_JIRA_PUSH_ON_WRITE is truthy, the write is a project-scoped create or update, and
+ * not a history or delete write. The reason explains a no-op so the hook log can. */
 export function decidePushOnWrite(
   hookCtx: { path?: string; scope?: string; op?: string } | undefined,
   envLike: NodeJS.ProcessEnv = process.env
