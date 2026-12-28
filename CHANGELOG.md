@@ -1,10 +1,12 @@
 # Changelog
 
-## 2026.12.28 - 2026-12-28
+## Unreleased
 
 ### Added
 
 - Import parents and blockers from Jira ([pm-jira-import-relations](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/features/pm-jira-import-relations.toon))
+
+## 2026.12.28 - 2026-12-28
 
 ### Fixed
 
