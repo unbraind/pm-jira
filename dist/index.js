@@ -208,8 +208,9 @@ export function normalizePmStatusInput(value) {
         return undefined;
     return PM_STATUS_ALIASES[normalizeStatusAliasKey(value)];
 }
-// Distinguish status input that should become a pm-side post-filter from a raw
-// Jira status name that should only be applied server-side in JQL.
+/** Distinguish status input that should become a pm-side post-filter from a raw
+ * Jira status name that should only be applied server-side in JQL. A value that
+ * names no pm status (such as a custom workflow state) is treated as a Jira name. */
 export function resolveStatusFilter(value) {
     const raw = value?.trim();
     if (!raw)
@@ -835,6 +836,9 @@ export async function runTransitionPlan(options) {
         return transitionRefusal("invalid_input", "Use a JSON object for --fields.");
     return discoverJiraTransitionPlan({ issue, target, fields, statusMap, transitionId: readStringOption(options, "transition") }, options);
 }
+/** Decide whether the Jira credentials are present for an invocation, taking the base
+ * URL from --host ahead of JIRA_BASE_URL. Makes no network call and never returns
+ * the token or the email. */
 export function diagnoseCreds(options, envLike = process.env) {
     const hostOption = readStringOption(options, "host");
     const baseUrlEnv = envLike["JIRA_BASE_URL"]?.trim() || undefined;
@@ -884,6 +888,8 @@ export function diagnoseCreds(options, envLike = process.env) {
 // Note: pm-cli normalizes extension flags to camelCase, so --dry-run arrives
 // as `dryRun` and --push as `push`; readBooleanOption already reads both forms.
 // ---------------------------------------------------------------------------
+/** True when the command will reach Jira over the network, which is when the
+ * credential gate applies. A dry run never counts, whatever the command. */
 export function isMutatingJiraInvocation(command, options) {
     const dryRun = readBooleanOption(options, "dry-run");
     switch (command) {
@@ -900,13 +906,15 @@ export function isMutatingJiraInvocation(command, options) {
             return false;
     }
 }
+/** True when a mutating invocation lacks ready credentials; the caller then stops
+ * it before any work and reports {@link jiraPreflightErrorMessage}. */
 export function jiraPreflightShouldFailFast(command, options, envLike = process.env) {
     if (!isMutatingJiraInvocation(command, options))
         return false;
     return !diagnoseCreds(options, envLike).ready;
 }
-// Build the actionable fail-fast message. Mirrors resolveCreds' guidance and
-// never echoes any secret value — only the names of the missing variables.
+/** Build the actionable fail-fast message. Mirrors resolveCreds' guidance and
+ * never echoes any secret value — only the names of the missing variables. */
 export function jiraPreflightErrorMessage(command, diag) {
     return (`pm-jira preflight: cannot run "pm ${command}" — missing Jira credentials: ` +
         `${diag.missing.join(", ")}. ` +
@@ -918,12 +926,13 @@ export function jiraPreflightErrorMessage(command, diag) {
 // ---------------------------------------------------------------------------
 // HTTP helpers using Node.js native https module
 // ---------------------------------------------------------------------------
-// Classify a non-2xx Jira REST response into an actionable error message.
-// Auth failures (401/403) get a dedicated, prescriptive message that names the
-// likely root causes (expired/revoked token, wrong email, MFA/API-token
-// mismatch, missing scopes) and points at the token-management URL — so a
-// generic "Jira API error 401" never leaves a user guessing. Other status codes
-// fall through to the compact body preview. Pure + offline-testable.
+/** Classify a non-2xx Jira REST response into an actionable error message.
+ * Auth failures (401/403) get a dedicated, prescriptive message that names the
+ * likely root causes (expired/revoked token, wrong email, MFA/API-token
+ * mismatch, missing scopes) and points at the token-management URL — so a
+ * generic "Jira API error 401" never leaves a user guessing. Other status codes
+ * fall through to the compact body preview, the first 200 characters when the
+ * body is text. Pure + offline-testable. */
 export function classifyHttpError(statusCode, body) {
     const code = statusCode ?? 0;
     const snippet = typeof body === "string" ? body.slice(0, 200) : "";
@@ -1072,6 +1081,11 @@ async function fetchAllJiraIssues(baseUrl, authHeader, jql, maxResults, onProgre
     }
     return allIssues;
 }
+/** Convert one Jira issue into pm create arguments. The status comes from a `--map`
+ * pin, else from the status name, and the status category is trusted only when the
+ * name is unknown. Labels, fix versions, components, sprints and the assignee become
+ * tags unless `--map` skips them. The third argument also accepts a bare status map
+ * for older callers. */
 export function issueToItem(issue, baseUrl, optionsOrStatusMap) {
     // Back-compat: a bare statusMap (the old 3rd arg) is still accepted.
     const mapOptions = optionsOrStatusMap && ("statusMap" in optionsOrStatusMap || "fieldMap" in optionsOrStatusMap)
@@ -1426,6 +1440,8 @@ async function commitAtomicCreates(persistence, transactionId, author, mutations
     return result;
 }
 const SEARCH_FIELDS = "summary,description,status,priority,labels,components,assignee,duedate,fixVersions,issuetype,customfield_10020,attachment,comment";
+/** Count the attachments and comments of an issue; `hasExtras` spares the caller the
+ * comparison. The comment total is preferred over the length of the returned page. */
 export function countIssueExtras(issue) {
     const attachments = Array.isArray(issue.fields.attachment)
         ? issue.fields.attachment.length
@@ -1611,7 +1627,9 @@ async function runImportWithEnv(options, pmRoot, opts, env) {
         summary,
     };
 }
-// Reverse type map: pm item type -> Jira issue type name, for export.
+/** Reverse type map: pm item type -> Jira issue type name, for export. An override
+ * from `--map` wins; otherwise Bug stays Bug, Feature, Epic and Story become Story, and
+ * every other or missing type becomes Task. */
 export function mapPmTypeToJira(pmType, override) {
     if (override)
         return override;
@@ -1947,9 +1965,11 @@ async function reconcileAtomicImport(persistence, jql, filtered, initialLocal, o
 async function existingJiraUrls(pmRoot) {
     return indexJiraItems(await readPmItems(pmRoot)).urls;
 }
-// Convert a pm item to a Jira create payload. `projectKey` is optional so the
-// transform stays pure/testable; the exporter requires it before POSTing.
-// Accepts either a bare projectKey (back-compat) or a PayloadOptions object.
+/** Convert a pm item to a Jira create payload. `projectKey` is optional so the
+ * transform stays pure/testable; the exporter requires it before POSTing.
+ * Accepts either a bare projectKey (back-compat) or a PayloadOptions object. A missing
+ * or blank title becomes "(untitled)", labels have their whitespace replaced by dashes,
+ * and every Jira marker URL in the body is validated. */
 export function itemToJiraPayload(item, projectKeyOrOptions) {
     const opts = typeof projectKeyOrOptions === "string"
         ? { projectKey: projectKeyOrOptions }
@@ -1974,6 +1994,8 @@ export function itemToJiraPayload(item, projectKeyOrOptions) {
     }
     return { fields };
 }
+/** Build the export plan for items without touching the network. The Jira key of an
+ * item is read from its description first and from its body second. */
 export function buildExportPlan(items, baseUrl, opts = {}) {
     const cleanBase = jiraPlanBase(baseUrl);
     const entries = items.map((item) => {
@@ -2099,6 +2121,9 @@ function isTruthyEnv(value) {
     const s = value.trim().toLowerCase();
     return s === "1" || s === "true" || s === "yes" || s === "on";
 }
+/** Decide whether the onWrite hook would mirror a tracker write to Jira: only when
+ * PM_JIRA_PUSH_ON_WRITE is truthy, the write is a project-scoped create or update, and
+ * not a history or delete write. The reason explains a no-op so the hook log can. */
 export function decidePushOnWrite(hookCtx, envLike = process.env) {
     if (!isTruthyEnv(envLike["PM_JIRA_PUSH_ON_WRITE"])) {
         return { shouldPush: false, reason: "disabled (PM_JIRA_PUSH_ON_WRITE not set)" };
