@@ -1965,6 +1965,11 @@ function atomicRelationPlan(created, idOf, local, baseUrl, registry, fieldMap) {
     const ordered = orderCreates(withIds, plan);
     return { relations: { order: ordered.order, edges: ordered.edges, options: relationOptions(ordered.edges) }, leftOut: ordered.leftOut };
 }
+/** The left-out relations of the items that a run created. Those of earlier runs were reported then. */
+function leftOutOf(created, leftOut) {
+    const keys = new Set(created.map(({ issue }) => issue.key));
+    return leftOut.filter(({ key }) => keys.has(key));
+}
 /**
  * Reuse an interrupted SDK plan only at its original identity. Committed
  * journals are receipts, not an instruction to apply stale Jira payloads.
@@ -1986,11 +1991,10 @@ async function reconcileAtomicImport(persistence, jql, filtered, initialLocal, b
         const { relations, leftOut } = atomicRelationPlan(pending, idOf(initialTransactionId), initialLocal, baseUrl, registry, fieldMap);
         const result = await importJiraAtomic(persistence, jql, pending, { ...opts, atomicTransactionId: initialTransactionId, relations });
         const fresh = pending.filter(({ item }) => !initialLocal.urls.has(item.jiraUrl));
-        const keys = new Set(fresh.map(({ issue }) => issue.key));
         return {
             created: Math.max(0, result.created - (pending.length - fresh.length)),
             relations: fresh.reduce((count, { issue }) => count + relationCount(relations.options.get(issue.key) ?? {}), 0),
-            leftOut: leftOut.filter(({ key }) => keys.has(key)),
+            leftOut: leftOutOf(fresh, leftOut),
             transactionId: initialTransactionId,
         };
     }
@@ -2084,7 +2088,7 @@ async function reconcileAtomicImport(persistence, jql, filtered, initialLocal, b
         if (result.recovered && created > 0) {
             console.error(`Atomic import resumed transaction ${transactionId} from a prior interrupted run (recovered ${created} item${created === 1 ? "" : "s"}).`);
         }
-        return { created, relations: written, leftOut: [...leftOut.filter(({ key }) => recorded.has(key)), ...late], transactionId };
+        return { created, relations: written, leftOut: [...leftOutOf(fresh.map(({ entry }) => entry), leftOut), ...late], transactionId };
     }
 }
 /** A tag as a Jira label, which cannot contain spaces. */
