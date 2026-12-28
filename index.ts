@@ -1864,6 +1864,7 @@ export function buildAtomicCreateMutation(
 /** The relations planned for an atomic import: the created issues in an order that creates every target first, and the options of each of them. */
 export interface AtomicRelationPlan {
   order: readonly AtomicIssue[];
+  edges: readonly RelationEdge[];
   options: ReadonlyMap<string, ItemRelations>;
 }
 
@@ -2414,15 +2415,20 @@ function byIssueKey<T extends { issue: JiraIssue }>(issues: readonly T[]): T[] {
 }
 
 /**
- * Give a rebuilt create the relations that its journal recorded: an older
- * version recorded none, and an issue that was missing then can be in the
- * tracker now. An older plan can also lack the reason of a closed item.
+ * Give a rebuilt create the relations that its journal recorded, when they are
+ * among those planned now: an older version recorded none, and an issue that
+ * was missing then can be in the tracker now. A recorded relation that Jira no
+ * longer has is a different plan. An older plan can also lack the reason of a
+ * closed item.
  */
 function asRecorded(saved: unknown, mutation: BulkItemCreateMutation): BulkItemCreateMutation {
-  const { parent: _parent, dep: _dep, ...own } = mutation.options as Record<string, unknown>;
-  const { parent, dep } = Object((saved as Partial<BulkItemCreateMutation>).options) as ItemRelations;
+  const { parent, dep, ...own } = mutation.options as Record<string, unknown> & ItemRelations;
+  const recorded = Object((saved as Partial<BulkItemCreateMutation>).options) as ItemRelations;
+  const relations = {
+    ...(parent !== undefined && recorded.parent === parent ? { parent } : {}),
+    ...(recorded.dep?.every((entry) => dep?.includes(entry)) ? { dep: recorded.dep } : {}),
+  };
   const { closeReason: _reason, ...earlier } = own;
-  const relations = { ...(parent === undefined ? {} : { parent }), ...(dep === undefined ? {} : { dep }) };
   const candidates = [own, earlier].map((options) => ({ ...mutation, options: { ...options, ...relations } }) as BulkItemCreateMutation);
   return candidates.find((candidate) => isDeepStrictEqual(saved, candidate)) ?? mutation;
 }
@@ -2559,7 +2565,7 @@ function atomicRelationPlan(
   const withIds = created.map((entry) => ({ ...entry, id: idOf(entry) }));
   const plan = planItemRelations(withIds, (url) => local.byUrl.get(url), baseUrl, registry, fieldMap);
   const ordered = orderCreates(withIds, plan);
-  return { relations: { order: ordered.order, options: relationOptions(ordered.edges) }, leftOut: ordered.leftOut };
+  return { relations: { order: ordered.order, edges: ordered.edges, options: relationOptions(ordered.edges) }, leftOut: ordered.leftOut };
 }
 
 /**
@@ -2678,12 +2684,17 @@ async function reconcileAtomicImport(
     }
     const fresh = pending.filter(({ id }) => !revisions.has(id) && advanced.has(acknowledged.get(id)!));
     const created = fresh.length;
-    const keys = new Set(fresh.map(({ entry }) => entry.issue.key));
-    const written = fresh.reduce((count, { mutation }) => count + relationCount(mutation.options as ItemRelations), 0);
+    const recorded = new Map(fresh.map(({ entry, mutation }) => [entry.issue.key, mutation.options as ItemRelations]));
+    const written = [...recorded.values()].reduce((count, options) => count + relationCount(options), 0);
+    // An interrupted plan continues as it was recorded, so a target that arrived since is not in it.
+    const late = relations.edges.filter(({ holder, kind, target }) => {
+      const options = recorded.get(holder);
+      return options && !(kind === "parent" ? options.parent === target : options.dep?.includes(`id=${target},kind=${kind}`));
+    }).map(({ holder, other, relation }) => ({ key: holder, other, relation, reason: "not in the interrupted plan" as const }));
     if (result.recovered && created > 0) {
       console.error(`Atomic import resumed transaction ${transactionId} from a prior interrupted run (recovered ${created} item${created === 1 ? "" : "s"}).`);
     }
-    return { created, relations: written, leftOut: leftOut.filter(({ key }) => keys.has(key)), transactionId };
+    return { created, relations: written, leftOut: [...leftOut.filter(({ key }) => recorded.has(key)), ...late], transactionId };
   }
 }
 

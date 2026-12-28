@@ -10,7 +10,7 @@ function linkMeaning({ name, inward, outward }) {
     const [type, passive, active] = [name, inward, outward].map((text) => text.trim().toLowerCase());
     if (type === "blocks" || active === "blocks" || passive === "is blocked by")
         return "blocks";
-    return type === "relates" || active === "relates to" ? "relates" : undefined;
+    return type === "relates" || active === "relates to" || passive === "relates to" ? "relates" : undefined;
 }
 /**
  * Plan the relations of the issues an import creates.

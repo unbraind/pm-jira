@@ -28,6 +28,7 @@ export type RelationReason =
   | "other link type"
   | "no pm kind"
   | "circle"
+  | "not in the interrupted plan"
   | "refused by pm";
 
 /** A relation that the import left out, with the Jira keys of the created item and of the issue it points to. */
@@ -75,7 +76,7 @@ function compare(a: string, b: string): number {
 function linkMeaning({ name, inward, outward }: JiraIssueLink["type"]): "blocks" | "relates" | undefined {
   const [type, passive, active] = [name, inward, outward].map((text) => text.trim().toLowerCase());
   if (type === "blocks" || active === "blocks" || passive === "is blocked by") return "blocks";
-  return type === "relates" || active === "relates to" ? "relates" : undefined;
+  return type === "relates" || active === "relates to" || passive === "relates to" ? "relates" : undefined;
 }
 
 /**

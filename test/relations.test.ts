@@ -218,7 +218,7 @@ test("a link that both issues list is planned once, and a link type counts by it
   assert.deepEqual(planned(link("Relates", "DEMO-1", false), link("Relates", "DEMO-2", true)), [["DEMO-2 related n-1"], []]);
   assert.deepEqual(planned(link("Duplicates", "DEMO-1", false), link("Duplicates", "DEMO-2", true)), [[], [missing("1", "2", "Duplicates", "other link type")]]);
   const type = { name: "Dependency", inward: "is blocked by", outward: "Blocks" };
-  assert.deepEqual(planned({ type, inwardIssue: { key: "DEMO-1" } }, { type: { name: "See also", inward: "relates to", outward: "relates to" }, outwardIssue: { key: "DEMO-2" } }), [["DEMO-2 blocked_by n-1", "DEMO-2 related n-1"], []]);
+  assert.deepEqual(planned({ type, inwardIssue: { key: "DEMO-1" } }, { type: { name: "See also", inward: "Relates to", outward: "is seen from" }, outwardIssue: { key: "DEMO-2" } }), [["DEMO-2 blocked_by n-1", "DEMO-2 related n-1"], []]);
   // A link to itself is refused, and one without an issue says nothing.
   const self = { issue: related("DEMO-5", undefined, blockedBy("DEMO-5"), { type: { name: "Relates", inward: "", outward: "" } }), id: "c" };
   assert.deepEqual(planItemRelations([self], () => undefined, BASE, registry), { edges: [], leftOut: [missing("5", "5", "Blocks", "refused by pm")] });
@@ -254,13 +254,26 @@ test("an ordinary import that an issue stops still writes the relations of the i
 });
 
 test("an interrupted plan resumes with the relations that it recorded", async (t) => {
-  const jira = await rememberingJira(t, [related("DEMO-1"), related("DEMO-2", "DEMO-20")]);
+  const jira = await rememberingJira(t, [related("DEMO-1"), related("DEMO-2", "DEMO-20", blockedBy("DEMO-20"), blockedBy("DEMO-1"))]);
   await interrupted(jira);
   // The parent that was missing arrives before the retry.
   await jira.pm.create({ title: "Late", description: `Jira DEMO-20: ${jira.host}/browse/DEMO-20` });
   const resumed = await jira.importing({ atomic: true });
-  assert.deepEqual([resumed.imported, resumed.relations], [1, undefined]);
-  assert.deepEqual(await graph(jira, ["DEMO-1", "DEMO-2"]), [{ parent: undefined, deps: [] }, { parent: undefined, deps: [] }]);
+  assert.deepEqual([counts(resumed), resumed.relations_left_out!.relations], [[1, 1, 2], [missing("2", "20", "parent", "not in the interrupted plan"), missing("2", "20", "Blocks", "not in the interrupted plan")]]);
+  assert.deepEqual(await graph(jira, ["DEMO-1", "DEMO-2"]), [{ parent: undefined, deps: [] }, { parent: undefined, deps: ["blocked_by DEMO-1"] }]);
+});
+
+test("an interrupted plan does not resume with a relation that Jira has changed since", async (t) => {
+  const jira = await rememberingJira(t, []);
+  for (const key of ["DEMO-20", "DEMO-21"]) await jira.pm.create({ title: key, description: `Jira ${key}: ${jira.host}/browse/${key}` });
+  jira.issues.push(related("DEMO-1"), related("DEMO-2", "DEMO-20", blockedBy("DEMO-20"), blockedBy("DEMO-21")));
+  await interrupted(jira);
+  for (const changed of [related("DEMO-2", "DEMO-21", blockedBy("DEMO-20"), blockedBy("DEMO-21")), related("DEMO-2", "DEMO-20", blockedBy("DEMO-20"))]) {
+    jira.issues[1] = changed;
+    await assert.rejects(runImport({ project: "DEMO", host: jira.host }, jira.root, { atomic: true, issues: jira.issues }), /does not match the supplied plan/);
+  }
+  jira.issues[1] = related("DEMO-2", "DEMO-20", blockedBy("DEMO-20"), blockedBy("DEMO-21"));
+  assert.deepEqual(counts(await jira.importing({ atomic: true })), [1, 3, 0]);
 });
 
 test("a result names at most twenty left-out relations and counts them all", async (t) => {

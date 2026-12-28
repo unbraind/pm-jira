@@ -20,7 +20,7 @@ export interface CreatedIssue {
     id: string;
 }
 /** Why the import did not write a relation. */
-export type RelationReason = "not in the tracker" | "other link type" | "no pm kind" | "circle" | "refused by pm";
+export type RelationReason = "not in the tracker" | "other link type" | "no pm kind" | "circle" | "not in the interrupted plan" | "refused by pm";
 /** A relation that the import left out, with the Jira keys of the created item and of the issue it points to. */
 export interface RelationLeftOut {
     key: string;

@@ -1818,15 +1818,20 @@ function byIssueKey(issues) {
     return [...issues].sort((a, b) => a.issue.key < b.issue.key ? -1 : Number(a.issue.key > b.issue.key));
 }
 /**
- * Give a rebuilt create the relations that its journal recorded: an older
- * version recorded none, and an issue that was missing then can be in the
- * tracker now. An older plan can also lack the reason of a closed item.
+ * Give a rebuilt create the relations that its journal recorded, when they are
+ * among those planned now: an older version recorded none, and an issue that
+ * was missing then can be in the tracker now. A recorded relation that Jira no
+ * longer has is a different plan. An older plan can also lack the reason of a
+ * closed item.
  */
 function asRecorded(saved, mutation) {
-    const { parent: _parent, dep: _dep, ...own } = mutation.options;
-    const { parent, dep } = Object(saved.options);
+    const { parent, dep, ...own } = mutation.options;
+    const recorded = Object(saved.options);
+    const relations = {
+        ...(parent !== undefined && recorded.parent === parent ? { parent } : {}),
+        ...(recorded.dep?.every((entry) => dep?.includes(entry)) ? { dep: recorded.dep } : {}),
+    };
     const { closeReason: _reason, ...earlier } = own;
-    const relations = { ...(parent === undefined ? {} : { parent }), ...(dep === undefined ? {} : { dep }) };
     const candidates = [own, earlier].map((options) => ({ ...mutation, options: { ...options, ...relations } }));
     return candidates.find((candidate) => isDeepStrictEqual(saved, candidate)) ?? mutation;
 }
@@ -1958,7 +1963,7 @@ function atomicRelationPlan(created, idOf, local, baseUrl, registry, fieldMap) {
     const withIds = created.map((entry) => ({ ...entry, id: idOf(entry) }));
     const plan = planItemRelations(withIds, (url) => local.byUrl.get(url), baseUrl, registry, fieldMap);
     const ordered = orderCreates(withIds, plan);
-    return { relations: { order: ordered.order, options: relationOptions(ordered.edges) }, leftOut: ordered.leftOut };
+    return { relations: { order: ordered.order, edges: ordered.edges, options: relationOptions(ordered.edges) }, leftOut: ordered.leftOut };
 }
 /**
  * Reuse an interrupted SDK plan only at its original identity. Committed
@@ -2069,12 +2074,17 @@ async function reconcileAtomicImport(persistence, jql, filtered, initialLocal, b
         }
         const fresh = pending.filter(({ id }) => !revisions.has(id) && advanced.has(acknowledged.get(id)));
         const created = fresh.length;
-        const keys = new Set(fresh.map(({ entry }) => entry.issue.key));
-        const written = fresh.reduce((count, { mutation }) => count + relationCount(mutation.options), 0);
+        const recorded = new Map(fresh.map(({ entry, mutation }) => [entry.issue.key, mutation.options]));
+        const written = [...recorded.values()].reduce((count, options) => count + relationCount(options), 0);
+        // An interrupted plan continues as it was recorded, so a target that arrived since is not in it.
+        const late = relations.edges.filter(({ holder, kind, target }) => {
+            const options = recorded.get(holder);
+            return options && !(kind === "parent" ? options.parent === target : options.dep?.includes(`id=${target},kind=${kind}`));
+        }).map(({ holder, other, relation }) => ({ key: holder, other, relation, reason: "not in the interrupted plan" }));
         if (result.recovered && created > 0) {
             console.error(`Atomic import resumed transaction ${transactionId} from a prior interrupted run (recovered ${created} item${created === 1 ? "" : "s"}).`);
         }
-        return { created, relations: written, leftOut: leftOut.filter(({ key }) => keys.has(key)), transactionId };
+        return { created, relations: written, leftOut: [...leftOut.filter(({ key }) => recorded.has(key)), ...late], transactionId };
     }
 }
 /** A tag as a Jira label, which cannot contain spaces. */

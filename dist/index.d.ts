@@ -11,7 +11,7 @@ import { type PmSdkModule } from "./sdk-importer.ts";
 import { type JiraPersistenceTarget } from "./persistence.ts";
 export { bindJiraPersistence, JiraPersistence } from "./persistence.ts";
 export type { JiraPersistenceTarget } from "./persistence.ts";
-import { type ItemRelations, type RelationLeftOut } from "./relations.ts";
+import { type ItemRelations, type RelationEdge, type RelationLeftOut } from "./relations.ts";
 import type { JiraCreatePreviewResult } from "./create-preview.ts";
 export { previewJiraCreate, compileJiraCreate as buildJiraCreateBody } from "./create-preview.ts";
 export type { JiraCreateSources, JiraCreateCompilation, JiraCreateReference, JiraCreateValue, JiraCreateField, JiraCreateMetadata, JiraCreatePreviewInput, JiraCreateRefusal, JiraCreateDiagnostic, JiraCreatePreview, JiraCreatePreviewResult } from "./create-preview.ts";
@@ -612,6 +612,7 @@ export declare function buildAtomicCreateMutation(item: IssueToItem, jiraKey: st
 /** The relations planned for an atomic import: the created issues in an order that creates every target first, and the options of each of them. */
 export interface AtomicRelationPlan {
     order: readonly AtomicIssue[];
+    edges: readonly RelationEdge[];
     options: ReadonlyMap<string, ItemRelations>;
 }
 /**
