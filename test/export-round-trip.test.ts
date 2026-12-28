@@ -9,7 +9,7 @@ import { rememberingJira } from "./support/remembering-jira.ts";
 
 /** A story whose text has formatting that a plain text loses. */
 const story = (): JiraIssue => ({ key: "DEMO-1", fields: {
-  summary: "Sign in", status: { name: "In Progress" }, priority: { name: "Highest" }, issuetype: { name: "Epic" }, labels: ["Web", "ux"],
+  summary: "Sign in", status: { name: "In Progress" }, priority: { name: "Highest" }, issuetype: { name: "Epic" }, labels: ["Web", "web", "ux"],
   components: [{ name: "auth" }], fixVersions: [{ name: "v2 beta" }], assignee: { displayName: "Ada L" }, customfield_10020: [{ name: "Sprint 7" }],
   description: { type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text: "Use passkeys", marks: [{ type: "strong" }] }] }] },
 } } as unknown as JiraIssue);
@@ -35,10 +35,46 @@ test("an update sends the changed fields only", async (t) => {
   const [{ id, tags }] = await items();
   await pm.update(id, { title: "[DEMO-1] Sign in fast", tags: JSON.stringify([...tags!, "speed up"]) });
   assert.equal((await push()).updated, 1);
-  assert.deepEqual([sent.splice(0), issues[0]!.fields.summary, issues[0]!.fields.labels], [["PUT labels summary"], "Sign in fast", ["speed-up", "ux", "Web"]]);
+  assert.deepEqual([sent.splice(0), issues[0]!.fields.summary, issues[0]!.fields.labels], [["PUT labels summary"], "Sign in fast", ["Web", "web", "ux", "speed-up"]]);
   await pm.update(id, { body: "Use keys", type: "Task", priority: "3" });
   await push({ rich: true });
   assert.deepEqual([sent, issues[0]!.fields.issuetype], [["PUT description issuetype priority"], { name: "Task" }]);
+});
+
+test("a change in Jira does not turn its old assignee into a label", async (t) => {
+  const { push, sent, issues } = await imported(t);
+  Object.assign(issues[0]!.fields, { assignee: { displayName: "Bo" }, customfield_10020: null, components: [] });
+  assert.deepEqual([(await push()).unchanged, sent], [1, []]);
+});
+
+test("an issue type that a map names is compared as it is", async (t) => {
+  const { push, sent, issues } = await imported(t);
+  assert.equal((await push({ rich: true, map: "issuetype=Epic" })).unchanged, 1);
+  issues[0]!.fields.issuetype = { name: "Spike" };
+  await push({ rich: true, map: "issuetype=Task" });
+  assert.deepEqual([sent, issues[0]!.fields.issuetype], [["PUT issuetype"], { name: "Task" }]);
+});
+
+test("a text in Jira stays while its item has words but no body", async (t) => {
+  const { pm, push, items, issues } = await rememberingJira(t, []);
+  await pm.create({ title: "Spaces", type: "Task", description: "  Why  " });
+  const text = () => JSON.stringify(issues[0]!.fields.description);
+  await push();
+  const before = text(), [item] = await items();
+  assert.match(String(item!.body), /^\s*Why\s*$/, "the sent text became the body");
+  // Someone who adds the link by hand has no body.
+  await pm.update(item!.id, { body: "" });
+  assert.deepEqual([(await push()).unchanged, text()], [1, before]);
+});
+
+test("a contract that asks for a plain description links the issue too", async () => {
+  const linked: unknown[] = [];
+  const plan = buildExportPlan([{ id: "pm-1", title: "New", description: "Why" }], "https://jira.example.com", { projectKey: "DEMO" });
+  Object.assign(plan.entries[0]!.payload.fields, { description: "Why" });
+  const { failed } = await runExportPush(plan, { authHeader: "synthetic", updateExisting: false }, {
+    post: async () => JSON.stringify({ key: "DEMO-7" }), put: async () => "", link: async (...values) => { linked.push(values); },
+  });
+  assert.deepEqual([failed, linked], [0, [["pm-1", { key: "DEMO-7", url: "https://jira.example.com/browse/DEMO-7" }, "Why"]]]);
 });
 
 test("a second push updates the issue that the first one created", async (t) => {
@@ -52,8 +88,8 @@ test("a second push updates the issue that the first one created", async (t) => 
   const [first, second] = await items();
   assert.deepEqual([first!.body, second!.body, (await items()).length], ["Why we do this", "At length", 2]);
   assert.match(first!.description, /^Jira DEMO-\d: https:\S+\/browse\/DEMO-\d\n\nWhy we do this$/);
-  await pm.update(first!.id, { body: "" });
-  assert.equal((await push()).updated, 1, "a text that was cleared is cleared in Jira");
+  await pm.update(first!.id, { body: "", description: first!.description.split("\n")[0]! });
+  assert.equal((await push()).updated, 1, "an item without any words clears the text in Jira");
 });
 
 test("an issue that could not be linked is reported with what is left to do", async (t) => {

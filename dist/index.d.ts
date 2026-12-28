@@ -732,6 +732,10 @@ export declare function certifyPmItems(candidate: unknown): Promise<PmItem[]>;
  * @returns Certified item rows with bodies and all lifecycle states.
  */
 export declare function readPmItems(pmRoot: JiraPersistenceTarget): Promise<PmItem[]>;
+/** The fields of an update. The type is sent with `--rich` only, and the description stays out while a linked item has words but no body: then nobody knows whether Jira's text was cleared. */
+export interface JiraPlannedPayload {
+    fields: Omit<JiraCreatePayload["fields"], "issuetype" | "description"> & Partial<Pick<JiraCreatePayload["fields"], "issuetype" | "description">>;
+}
 /** Jira issue fields emitted after the local corpus has passed certification. */
 export interface JiraCreatePayload {
     fields: {
@@ -740,7 +744,6 @@ export interface JiraCreatePayload {
         };
         summary: string;
         description: ReturnType<typeof plainTextToAdf>;
-        /** The plan leaves it out of an update unless `--rich` derives it from the item. */
         issuetype: {
             name: string;
         };
@@ -772,7 +775,9 @@ export interface ExportPlanEntry {
     existingKey?: string;
     method: "POST" | "PUT";
     endpoint: string;
-    payload: JiraCreatePayload;
+    payload: JiraPlannedPayload;
+    /** Set when `--map` names the issue type, which is then compared as it is and not through pm's types. */
+    typeIsMapped?: boolean;
 }
 /** An export for one base URL and project, with exactly one entry per item. */
 export interface ExportPlan {

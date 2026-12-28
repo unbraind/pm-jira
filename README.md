@@ -249,7 +249,9 @@ the next push, because Jira cannot tell that it has the issue already.
   These do not count as changes: the `[KEY] ` in front of an imported title, tags
   that the import made of versions, components, sprints and the assignee, and
   formatting of a description whose words are the same. The issue type and the
-  priority are sent with `--rich` only. `--dry-run` works offline, so its
+  priority are sent with `--rich` only. pm's values also replace those that a
+  `--create-contract` gave the issue. While a linked item has words beside its
+  marker but no body, the text in Jira stays as it is. `--dry-run` works offline, so its
   `UPDATE PUT ...` lines show every field that can be sent.
 
 ### Command: `pm jira validate`

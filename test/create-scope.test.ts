@@ -85,7 +85,7 @@ test("seed 0x53434f50: scope mismatches never reach recording Jira; matching sco
     const input = contract(`P${next()}`, `Type${next()}`);
     const projectMismatch = Boolean(next() & 1); const typeMismatch = !projectMismatch || Boolean(next() & 1);
     const plan = buildExportPlan([{ title: "Mapped" }], host, { projectKey: projectMismatch ? `OTHER${sequence}` : input.project });
-    plan.entries[0]!.payload.fields.issuetype.name = typeMismatch ? `Other${sequence}` : input.issueType;
+    plan.entries[0]!.payload.fields.issuetype!.name = typeMismatch ? `Other${sequence}` : input.issueType;
     const layer = next() & 1 ? "mappedFields" : "generatedFields";
     input[layer] = { project: { key: input.project }, issuetype: { name: input.issueType } };
     covered.add(`${projectMismatch}:${typeMismatch}:${layer}`);

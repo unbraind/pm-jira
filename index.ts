@@ -2553,6 +2553,11 @@ async function existingJiraUrls(pmRoot: JiraPersistenceTarget): Promise<Set<stri
   return indexJiraItems(await readPmItems(pmRoot)).urls;
 }
 
+/** The fields of an update. The type is sent with `--rich` only, and the description stays out while a linked item has words but no body: then nobody knows whether Jira's text was cleared. */
+export interface JiraPlannedPayload {
+  fields: Omit<JiraCreatePayload["fields"], "issuetype" | "description"> & Partial<Pick<JiraCreatePayload["fields"], "issuetype" | "description">>;
+}
+
 type AdfDocument = ReturnType<typeof plainTextToAdf>;
 
 /** A tag as a Jira label, which cannot contain spaces. */
@@ -2585,7 +2590,6 @@ export interface JiraCreatePayload {
     project?: { key: string };
     summary: string;
     description: ReturnType<typeof plainTextToAdf>;
-    /** The plan leaves it out of an update unless `--rich` derives it from the item. */
     issuetype: { name: string };
     labels: string[];
     priority?: { name: string };
@@ -2653,7 +2657,9 @@ export interface ExportPlanEntry {
   existingKey?: string;
   method: "POST" | "PUT";
   endpoint: string;
-  payload: JiraCreatePayload;
+  payload: JiraPlannedPayload;
+  /** Set when `--map` names the issue type, which is then compared as it is and not through pm's types. */
+  typeIsMapped?: boolean;
 }
 
 /** An export for one base URL and project, with exactly one entry per item. */
@@ -2673,14 +2679,15 @@ export function buildExportPlan(
   const cleanBase = jiraPlanBase(baseUrl);
   const entries: ExportPlanEntry[] = items.map((item) => {
     const provenance = extractJiraKey(item.description) ?? extractJiraKey(item.body);
-    const payload = itemToJiraPayload(item, {
+    const payload: JiraPlannedPayload = itemToJiraPayload(item, {
       projectKey: opts.projectKey,
       fieldMap: opts.fieldMap,
       richMapping: opts.richMapping,
     });
     if (provenance) {
       // Without --rich every payload says Task, which must not turn an existing story into one.
-      if (!opts.richMapping) delete (payload.fields as Partial<JiraCreatePayload["fields"]>).issuetype;
+      if (!opts.richMapping) delete payload.fields.issuetype;
+      if (!item.body && item.description?.replace(JIRA_MARKER, "").trim()) delete payload.fields.description;
       return {
         op: "update",
         itemId: item.id,
@@ -2688,6 +2695,7 @@ export function buildExportPlan(
         method: "PUT",
         endpoint: `${cleanBase}/rest/api/3/issue/${provenance.key}`,
         payload,
+        ...(opts.richMapping && (opts.fieldMap?.["issuetype"] ?? opts.fieldMap?.["type"]) ? { typeIsMapped: true } : {}),
       };
     }
     return {
@@ -2810,7 +2818,7 @@ export async function runExportPush(
       const answer = await post(entry.endpoint, opts.authHeader, entry.body ?? JSON.stringify(entry.payload));
       created++;
       if (link && entry.itemId) {
-        const problem = await linkCreatedIssue(answer, plan.baseUrl, (issue) => link(entry.itemId!, issue, adfToPlainText(entry.payload.fields.description as AdfDocument)));
+        const problem = await linkCreatedIssue(answer, plan.baseUrl, (issue) => link(entry.itemId!, issue, sentText(entry.payload.fields.description)));
         if (problem) {
           logError(`${ref}: ${problem}`);
           failures.push({ ref, op: "link", message: problem });
@@ -2834,7 +2842,7 @@ export async function runExportPush(
         // Jira's edit-issue API rejects the immutable `project` field on a
         // PUT, so strip it; only mutable fields are sent.
         const { project: _project, ...mutableFields } = entry.payload.fields;
-        const fields = get ? changedJiraFields(mutableFields, JSON.parse(await get(`${entry.endpoint}?fields=${UPDATE_COMPARE_FIELDS}`, opts.authHeader)) as JiraIssue, plan.baseUrl) : mutableFields;
+        const fields = get ? changedJiraFields(mutableFields, JSON.parse(await get(`${entry.endpoint}?fields=${UPDATE_COMPARE_FIELDS}`, opts.authHeader)) as JiraIssue, plan.baseUrl, entry.typeIsMapped) : mutableFields;
         if (Object.keys(fields).length === 0) { unchanged++; continue; }
         await put(entry.endpoint, opts.authHeader, JSON.stringify({ fields }));
         updated++;
@@ -2868,21 +2876,29 @@ async function linkCreatedIssue(answer: string, baseUrl: string, link: (issue: {
   catch (error) { return `Created ${key}, but the item could not be linked to it: ${(error as Error).message} Add the line "${jiraProvenance(key, issue.url)}" to its description before the next push.`; }
 }
 
+/** The text of a description that was sent. A create contract can ask for a plain string. */
+function sentText(description: unknown): string {
+  return typeof description === "string" ? description : adfToPlainText(description as AdfDocument);
+}
+
 /** The fields of an update that differ from what Jira shows. Jira's values are read through the import, so formatting, issue types and tags that the import derived do not count as changes. */
-function changedJiraFields(wanted: Record<string, unknown>, current: JiraIssue, baseUrl: string): Record<string, unknown> {
+function changedJiraFields(wanted: Record<string, unknown>, current: JiraIssue, baseUrl: string, typeIsMapped = false): Record<string, unknown> {
   const { summary, description, labels, issuetype, priority, ...others } = wanted as Partial<JiraCreatePayload["fields"]> & { labels: string[] };
   const shown = issueToItem(current, baseUrl), own = current.fields.labels ?? [];
-  // pm keeps tags in lower case; a label that Jira has already keeps its spelling.
-  const spelled = new Map(own.map((label) => [label.toLowerCase(), label]));
-  const derived = new Set(shown.tags.map((tag) => jiraLabel(tag).toLowerCase()).filter((tag) => !spelled.has(tag)));
-  const kept = labels.filter((label) => !derived.has(label.toLowerCase())).map((label) => spelled.get(label.toLowerCase()) ?? label);
+  // pm keeps tags in lower case, so two spellings of a label are one tag. A label that Jira has keeps its spelling.
+  const lower = (label: string) => label.toLowerCase();
+  const shownLabels = new Set(own.map(lower)), derived = new Set(shown.tags.map((tag) => lower(jiraLabel(tag))));
+  // The import names these by a prefix, so they are recognized after Jira changed the assignee or the sprint as well.
+  const isLabel = (tag: string) => shownLabels.has(tag) || !(derived.has(tag) || /^(?:assignee|component|sprint):/.test(tag));
+  const tags = new Set(labels.map(lower));
+  const kept = own.filter((label) => tags.has(lower(label))), added = labels.filter((label) => isLabel(lower(label)) && !shownLabels.has(lower(label)));
   const text = (value: AdfDocument) => adfToPlainText(value).trim();
   return {
     ...others,
     ...(summary !== current.fields.summary ? { summary } : {}),
     ...(description && text(description) !== text(plainTextToAdf(shown.body)) ? { description } : {}),
-    ...([...kept].sort().join("\n") !== [...own].sort().join("\n") ? { labels: kept } : {}),
-    ...(issuetype && issuetype.name !== mapPmTypeToJira(shown.type) ? { issuetype } : {}),
+    ...(kept.length < own.length || added.length > 0 ? { labels: [...kept, ...added] } : {}),
+    ...(issuetype && issuetype.name !== (typeIsMapped ? current.fields.issuetype?.name : mapPmTypeToJira(shown.type)) ? { issuetype } : {}),
     ...(priority && priority.name !== mapPmPriorityToJira(shown.priority) ? { priority } : {}),
   };
 }

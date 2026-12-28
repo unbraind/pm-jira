@@ -709,7 +709,7 @@ test("buildExportPlan richMapping derives issuetype + priority", () => {
     "https://x.atlassian.net",
     { projectKey: "P", richMapping: true }
   );
-  assert.strictEqual(plan.entries[0]!.payload.fields.issuetype.name, "Bug");
+  assert.strictEqual(plan.entries[0]!.payload.fields.issuetype!.name, "Bug");
   assert.strictEqual(plan.entries[0]!.payload.fields.priority?.name, "Highest");
 });
 
