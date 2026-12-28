@@ -740,6 +740,7 @@ export interface JiraCreatePayload {
         };
         summary: string;
         description: ReturnType<typeof plainTextToAdf>;
+        /** The plan leaves it out of an update unless `--rich` derives it from the item. */
         issuetype: {
             name: string;
         };
@@ -791,6 +792,13 @@ export declare function buildExportPlan(items: PmItem[], baseUrl: string, opts?:
 export interface ExportPushDeps {
     post: (url: string, authHeader: string, payload: string) => Promise<string>;
     put: (url: string, authHeader: string, payload: string) => Promise<string>;
+    /** Reads an issue before its update, so that only changed fields are sent. Without it an update sends every field. */
+    get?: (url: string, authHeader: string) => Promise<string>;
+    /** Saves the link to a new issue in its item. Without it the next push creates the issue again. */
+    link?: (itemId: string, issue: {
+        key: string;
+        url: string;
+    }, sent: string) => Promise<void>;
     /** Where per-item failures are logged. Injectable so tests don't have to
      * monkey-patch the global `console.error`. Defaults to `console.error`. */
     logError?: (message: string) => void;
@@ -800,7 +808,7 @@ export interface ExportPushDeps {
 export interface ExportPushFailure {
     /** pm item id when known, else the create endpoint / existing Jira key. */
     ref: string;
-    op: "create" | "update";
+    op: "create" | "update" | "link";
     message: string;
 }
 /** Counted outcome of a pushed export. `skipped` counts items that already carry a Jira
@@ -808,6 +816,8 @@ export interface ExportPushFailure {
 export interface ExportPushResult {
     created: number;
     updated: number;
+    /** Linked items whose issue shows the same values already, so nothing was sent. */
+    unchanged: number;
     /** Items already carrying a Jira key, not PUT because --update-existing was off. */
     skipped: number;
     /** Items whose create/update API call FAILED and were isolated. */
@@ -821,7 +831,7 @@ export declare function runExportPush(plan: ExportPlan, opts: {
     authHeader: string;
     updateExisting: boolean;
     createContract?: unknown;
-}, deps?: ExportPushDeps): Promise<ExportPushResult>;
+}, { post, put, get, link, logError }?: ExportPushDeps): Promise<ExportPushResult>;
 /** Read-only decision describing whether the configured write mirror would act. */
 export interface PushOnWriteDecision {
     shouldPush: boolean;

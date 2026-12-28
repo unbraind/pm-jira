@@ -29,6 +29,8 @@ export declare class JiraPersistence {
     readSettings(): Promise<import("@unbrained/pm-cli/sdk").PmSettings>;
     /** Create through the SDK with the same extension behavior as ordinary imports. */
     create(options: Parameters<PmSdkModule["create"]>[0]): Promise<import("@unbrained/pm-cli/sdk").CreateResult>;
+    /** Save the link to a new Jira issue in its item. The item's own words stay behind the marker. If Jira got the description because there is no body, it becomes the body as well: an empty body of a linked item means that the text was cleared. */
+    link(id: string, marker: string, sent: string): Promise<void>;
     /** Older filesystem peers lack the public journal or revision reader. */
     supportsReconciliation(): Promise<boolean>;
     /** Read the validated journal through the same authority that owns this binding. */

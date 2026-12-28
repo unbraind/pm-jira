@@ -53,6 +53,14 @@ export class JiraPersistence {
         const { PmClient } = await importPmSdk();
         return new PmClient({ pmRoot: this.pmRoot, cwd: this.pmRoot, author: this.invocationAuthor }).create(options);
     }
+    /** Save the link to a new Jira issue in its item. The item's own words stay behind the marker. If Jira got the description because there is no body, it becomes the body as well: an empty body of a linked item means that the text was cleared. */
+    async link(id, marker, sent) {
+        const { PmClient } = await importPmSdk();
+        const client = dispatchClients.get(this) ?? new PmClient({ pmRoot: this.pmRoot, cwd: this.pmRoot, noExtensions: true, author: this.invocationAuthor });
+        const { item } = await client.get(id, { depth: "deep" });
+        const seeded = sent && !item.body && sent === item.description;
+        await client.update(id, { description: item.description ? `${marker}\n\n${item.description}` : marker, ...(seeded ? { body: sent } : {}) });
+    }
     /** Older filesystem peers lack the public journal or revision reader. */
     async supportsReconciliation() {
         const host = dispatchClients.get(this);

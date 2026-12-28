@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- An export links new issues and updates only what changed ([pm-jira-export-round-trip](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/issues/pm-jira-export-round-trip.toon))
+
 ### Other
 
 - Describe the declarations that the docstring check did not see ([pm-jira-docstrings-after-interfaces](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/chores/pm-jira-docstrings-after-interfaces.toon))

@@ -42,7 +42,7 @@ test("seed 0x424f4459: ready preview equals exact POST digest; refused preview e
     readRequestBody(request, body => {
       bodies.push(body); const { fields } = JSON.parse(body) as { fields: Record<string, unknown> };
       const good = current.fields.every(field => accepts(field, fields[field.id])) && Object.keys(fields).every(id => ["project", "issuetype"].includes(id) || current.fields.some(field => field.id === id));
-      response.statusCode = good ? 201 : 400; response.setHeader("Connection", "close"); response.end(JSON.stringify(good ? { key: "DEMO-1" } : { errors: ["schema refusal"] }));
+      response.statusCode = good ? 201 : 400; response.setHeader("Connection", "close"); response.end(JSON.stringify(good ? {} /* Without a key the item stays unlinked, so every round creates. */ : { errors: ["schema refusal"] }));
     });
   });
   const host = await startFixtureServer(t, server);

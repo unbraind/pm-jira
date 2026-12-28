@@ -124,7 +124,9 @@ test("every command option: absent / empty / spaces / tab / CRLF / valid, with z
   assert.equal(updated.updated, 1); assert.ok(calls.some(call => call.method === "PUT"));
   assert.ok(calls.some(call => call.method === "POST"), "valid/absent controls must reach the real fake Jira server");
   assert.ok(calls.some(call => call.method === "GET"));
-  assert.deepEqual(await readFixtureItems(root), before);
+  // The first valid export links the item; nothing else changes.
+  const link = `Jira DEMO-99: ${host}/browse/DEMO-99`;
+  assert.deepEqual((await readFixtureItems(root)).map(({ updated_at: _, ...item }) => item), before.map(({ updated_at: _, ...item }) => ({ ...item, description: link })));
   // Installed CLI fixed case: parsing, preflight and handler all run without git.
   installFixturePackage(root, env);
   const certificate = join(root, "ca.pem"); writeFileSync(certificate, cert);
