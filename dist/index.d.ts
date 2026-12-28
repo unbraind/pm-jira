@@ -541,10 +541,13 @@ export interface ImportFailure {
     op: "create";
     message: string;
 }
-/** The relations an import left out: how many, and at most {@link LEFT_OUT_LIMIT} of them with their reasons. */
-export interface RelationsLeftOut {
-    count: number;
-    relations: RelationLeftOut[];
+/** What an import did with relations: how many it wrote and left out, and at most {@link LEFT_OUT_LIMIT} of those with their reasons. Absent when the issues had none. */
+export interface RelationReport {
+    relations?: number;
+    relations_left_out?: {
+        count: number;
+        relations: RelationLeftOut[];
+    };
 }
 /**
  * The bound `commitItemMutations` signature the atomic path calls. Resolved
@@ -721,12 +724,15 @@ export declare function runImport(options: Record<string, unknown>, pmRoot: Jira
 } | {
     failed?: number;
     failures?: ImportFailure[];
+    relations?: number;
+    relations_left_out?: {
+        count: number;
+        relations: RelationLeftOut[];
+    };
     success: boolean;
     synced: number;
     imported: number;
     total: number;
-    relations: number;
-    relations_left_out: RelationsLeftOut;
     project: string;
     atomic?: boolean | undefined;
     transactionId?: string | undefined;

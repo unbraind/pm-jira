@@ -5,47 +5,24 @@ const RELATES_KINDS = ["relates", "related", "related_to"];
 function compare(a, b) {
     return a < b ? -1 : Number(a > b);
 }
-/** The identity of one relation or link: the keys of the two issues it connects, in a stable order. */
-function identity(a, b) {
-    return [a, b].sort(compare).join("\x1f");
-}
-/** Collect relations and the reasons for leaving them out, each once, whichever of the two linked issues reports it. */
-class RelationSink {
-    edges = new Map();
-    leftOut = new Map();
-    /** Keep one edge per holder, kind and target. A self relation is left out unless the kind allows it. */
-    edge(holder, holderId, kind, target, other) {
-        if (!kind.allowSelf && holderId === target.id) {
-            this.drop(holder, "refused by pm", other);
-            return;
-        }
-        this.edges.set([holder, kind.kind, target.id].join("\x1f"), { holder, kind: kind.kind, target: target.id, ...(target.created ? { createdTarget: target.created } : {}) });
-    }
-    /** Keep the first reason per relation and reason. */
-    drop(key, reason, other) {
-        const id = `${identity(key, other)}\x1f${reason}`;
-        if (!this.leftOut.has(id))
-            this.leftOut.set(id, { key, other, reason });
-    }
-    /** The kept relations in the order they were found. */
-    relations() {
-        return [...this.edges.values()];
-    }
-    /** The left-out relations in the order they were found. */
-    omissions() {
-        return [...this.leftOut.values()];
-    }
+/** What a link type means to pm. Administrators can rename a type, so its two descriptions count as well. */
+function linkMeaning({ name, inward, outward }) {
+    const [type, passive, active] = [name, inward, outward].map((text) => text.trim().toLowerCase());
+    if (type === "blocks" || active === "blocks" || passive === "is blocked by")
+        return "blocks";
+    return type === "relates" || active === "relates to" ? "relates" : undefined;
 }
 /**
  * Plan the relations of the issues an import creates.
  *
- * The parent of an issue becomes the `parent` of its item. A "Blocks" link
+ * The parent of an issue becomes the `parent` of its item. A blocking link
  * becomes a `blocked_by` relation on the blocked item; when only the blocker
  * is new, the new item stores the inverse kind the registry names instead. A
- * "Relates" link becomes the kind the registry has for it, stored on one of
- * the two new items. Any other link type is left out. A relation counts only
- * when the item it points to is in the tracker: created by this import as well
- * or already linked to its Jira issue. Nothing is written here.
+ * "Relates" link becomes the kind the registry has for it, on one of the two
+ * items. Any other link type is left out. A relation counts only when the item
+ * it points to is in the tracker: created by this import as well or already
+ * linked to its Jira issue. Jira lists a link on both of its issues; it is
+ * planned or reported once. Nothing is written here.
  *
  * @param created - The issues this import creates, each with the id of its item.
  * @param existing - Resolves the browse URL of an issue to the id of its item when one was in the tracker before.
@@ -56,125 +33,96 @@ class RelationSink {
  */
 export function planItemRelations(created, existing, baseUrl, registry, fieldMap) {
     const ids = new Map(created.map(({ issue, id }) => [issue.key, id]));
-    const sink = new RelationSink();
+    const edges = new Map(), leftOut = new Map();
     const blockedBy = registry.resolve("blocked_by");
     /** The kind for a new item that blocks an item which was there before. */
     const blocks = blockedBy?.inverse === undefined ? undefined : registry.resolve(blockedBy.inverse);
-    const parent = registry.resolve("parent");
     const relates = RELATES_KINDS.map((kind) => registry.resolve(kind)).find((definition) => definition !== undefined);
-    /** The item a relation points to: one of this import's own, else one that was there before. */
-    const target = (key) => {
-        const own = ids.get(key);
-        if (own !== undefined)
-            return { id: own, created: key };
-        const before = existing(`${baseUrl}/browse/${key}`);
-        return before === undefined ? undefined : { id: before };
-    };
-    for (const { issue } of [...created].sort((a, b) => compare(a.issue.key, b.issue.key))) {
-        const { key } = issue;
-        const parentId = issue.fields.parent && !fieldMapSkips(fieldMap, "parent") ? issue.fields.parent.key : undefined;
-        if (parentId !== undefined) {
-            const to = target(parentId);
-            if (!parent)
-                sink.drop(key, "no pm kind", parentId);
-            else if (!to)
-                sink.drop(key, "not in the tracker", parentId);
-            else
-                sink.edge(key, ids.get(key), parent, to, parentId);
+    /** Plan one relation from a created item to another issue, or say why not. */
+    const relate = (holder, other, relation, kind) => {
+        const target = ids.get(other) ?? existing(`${baseUrl}/browse/${other}`);
+        if (kind && target !== undefined && (kind.allowSelf || holder !== other)) {
+            const undirected = kind.direction === "undirected";
+            edges.set([holder, kind.kind, target].join("\x1f"), { holder, other, relation, kind: kind.kind, target, created: ids.has(other), undirected });
         }
-        if (fieldMapSkips(fieldMap, "issuelinks"))
-            continue;
-        for (const link of issue.fields.issuelinks ?? []) {
+        else
+            leaveOut(holder, other, relation, !kind ? "no pm kind" : target === undefined ? "not in the tracker" : "refused by pm");
+    };
+    /** Report a relation once, whichever of its two issues lists it. */
+    const leaveOut = (key, other, relation, reason) => {
+        const id = [...[key, other].sort(compare), relation, reason].join("\x1f");
+        if (!leftOut.has(id))
+            leftOut.set(id, { key, other, relation, reason });
+    };
+    for (const { issue: { key, fields } } of [...created].sort((a, b) => compare(a.issue.key, b.issue.key))) {
+        if (fields.parent && !fieldMapSkips(fieldMap, "parent"))
+            relate(key, fields.parent.key, "parent", registry.resolve("parent"));
+        for (const link of fieldMapSkips(fieldMap, "issuelinks") ? [] : fields.issuelinks ?? []) {
             const other = link.inwardIssue?.key ?? link.outwardIssue?.key;
             if (other === undefined)
                 continue;
-            const name = link.type.name.toLowerCase();
-            if (name === "blocks") {
-                // An inward issue blocks this one; an outward issue is blocked by it.
-                // The blocked item stores the relation when it is one of the created
-                // items; otherwise the created blocker stores the inverse kind.
+            const meaning = linkMeaning(link.type), { name } = link.type;
+            // An inward issue blocks this one; an outward issue is blocked by it. The blocked item stores the relation when it is new.
+            if (meaning === "blocks") {
                 const [blocked, blocker] = link.inwardIssue ? [key, other] : [other, key];
-                const own = ids.has(blocked);
-                const holder = own ? blocked : blocker;
-                const kind = own ? blockedBy : blocks;
-                const to = target(own ? blocker : blocked);
-                if (!kind)
-                    sink.drop(holder, "no pm kind", other);
-                else if (!to)
-                    sink.drop(holder, "not in the tracker", other);
+                if (ids.has(blocked))
+                    relate(blocked, blocker, name, blockedBy);
                 else
-                    sink.edge(holder, ids.get(holder), kind, to, other);
+                    relate(blocker, blocked, name, blocks);
             }
-            else if (name === "relates") {
-                // pm's kind is undirected, so one of the two new items stores it: the one with the larger key.
-                const holder = ids.has(other) && other > key ? other : key;
-                const to = target(holder === key ? other : key);
-                if (!relates)
-                    sink.drop(holder, "no pm kind", other);
-                else if (!to)
-                    sink.drop(holder, "not in the tracker", other);
-                else
-                    sink.edge(holder, ids.get(holder), relates, to, other);
+            else if (meaning === "relates") {
+                const [first, second] = ids.has(other) && other > key ? [other, key] : [key, other];
+                relate(first, second, name, relates);
             }
-            else {
-                sink.drop(key, "other link type", other);
-            }
+            else
+                leaveOut(key, other, name, "other link type");
         }
     }
-    return { edges: sink.relations(), leftOut: sink.omissions() };
+    return { edges: [...edges.values()], leftOut: [...leftOut.values()] };
 }
 /**
- * Order the created issues so that each comes after the created issues its
- * relations point to. A relation that cannot be satisfied that way, as in a
- * circle, is left out; the others are returned with the order.
+ * Order the created issues so that each comes after those its relations point
+ * to. Otherwise they keep their order. A relation without a direction goes to
+ * whichever item comes second. In a circle one relation of the circle is left
+ * out, and no other.
  *
  * @param created - The issues this import creates.
  * @param plan - The planned relations of those issues.
  * @returns The created issues in that order, the relations that survive it and those left out.
  */
-export function orderRelationHolders(created, plan) {
-    /** The created issues each issue's relations point to, so that they have to exist first. */
-    const needs = {};
-    for (const { holder, createdTarget } of plan.edges) {
-        if (createdTarget)
-            (needs[holder] ??= []).push(createdTarget);
-    }
-    const placed = new Set();
-    const dropped = new Set();
-    const leftOut = [...plan.leftOut];
-    const order = [];
-    const remaining = [...created].sort((a, b) => compare(a.issue.key, b.issue.key));
-    /** Whether an issue is in a circle of relations among the issues not placed yet. Asked only when none of them can go first, so each needs another one. */
-    const inCircle = (start) => {
-        const seen = new Set();
-        const stack = [...needs[start]];
-        while (stack.length > 0) {
-            const key = stack.pop();
-            if (key === start)
-                return true;
-            if (placed.has(key) || seen.has(key))
-                continue;
-            seen.add(key);
-            stack.push(...needs[key]);
-        }
-        return false;
+export function orderCreates(created, plan) {
+    const waits = new Map(created.map(({ issue }) => [issue.key, new Set()]));
+    for (const edge of plan.edges)
+        if (edge.created && !edge.undirected)
+            waits.get(edge.holder).add(edge);
+    const position = new Map(), dropped = new Set(), order = [];
+    /** The relations of an issue to others that are not placed yet. */
+    const open = (key) => [...waits.get(key)].filter((edge) => !position.has(edge.other));
+    /** Whether one issue waits for another, directly or through others. */
+    const reaches = (from, to) => {
+        const seen = new Set([from]);
+        for (const key of seen)
+            for (const { other } of open(key))
+                seen.add(other);
+        return seen.has(to);
     };
+    const remaining = [...created];
     while (remaining.length > 0) {
-        const ready = remaining.findIndex(({ issue }) => (needs[issue.key] ?? []).every((key) => placed.has(key)));
-        // Nothing can go first: break the circle at its first issue by leaving out that issue's relations to the issues still to come.
-        const next = remaining.splice(ready < 0 ? remaining.findIndex(({ issue }) => inCircle(issue.key)) : ready, 1)[0];
+        const ready = remaining.findIndex(({ issue }) => open(issue.key).length === 0);
         if (ready < 0) {
-            for (const edge of plan.edges) {
-                if (edge.holder === next.issue.key && edge.createdTarget && !placed.has(edge.createdTarget)) {
-                    dropped.add(edge);
-                    leftOut.push({ key: next.issue.key, other: edge.createdTarget, reason: "circle" });
-                }
-            }
+            const edge = remaining.flatMap(({ issue }) => open(issue.key)).find(({ holder, other }) => reaches(other, holder));
+            waits.get(edge.holder).delete(edge);
+            dropped.add(edge);
+            continue;
         }
-        placed.add(next.issue.key);
-        order.push(next);
+        const [next] = remaining.splice(ready, 1);
+        position.set(next.issue.key, order.push(next));
     }
-    return { order, edges: plan.edges.filter((edge) => !dropped.has(edge)), leftOut };
+    const ids = new Map(created.map(({ issue, id }) => [issue.key, id]));
+    const edges = plan.edges.filter((edge) => !dropped.has(edge)).map((edge) => edge.created && edge.undirected && position.get(edge.holder) < position.get(edge.other)
+        ? { ...edge, holder: edge.other, other: edge.holder, target: ids.get(edge.holder) } : edge);
+    const circles = [...dropped].map(({ holder, other, relation }) => ({ key: holder, other, relation, reason: "circle" }));
+    return { order, edges, leftOut: [...plan.leftOut, ...circles] };
 }
 /**
  * Turn planned relations into the options of each created item.
@@ -184,7 +132,7 @@ export function orderRelationHolders(created, plan) {
  */
 export function relationOptions(edges) {
     const options = new Map();
-    const sorted = [...edges].sort((a, b) => compare(a.holder, b.holder) || compare(a.kind, b.kind) || compare(a.target, b.target));
+    const sorted = [...edges].sort((a, b) => compare(a.kind, b.kind) || compare(a.target, b.target));
     for (const { holder, kind, target } of sorted) {
         const own = options.get(holder) ?? {};
         if (kind === "parent")
@@ -195,15 +143,8 @@ export function relationOptions(edges) {
     }
     return options;
 }
-/** The relations of one item one at a time, for when pm refuses them together. */
-export function singleRelations(options) {
-    return [
-        ...(options.parent !== undefined ? [{ parent: options.parent }] : []),
-        ...(options.dep ?? []).map((dep) => ({ dep: [dep] })),
-    ];
-}
 /** How many relations a set of options holds. */
-export function relationCount(options) {
-    return Number(options?.parent !== undefined) + (options?.dep?.length ?? 0);
+export function relationCount({ parent, dep }) {
+    return Number(parent !== undefined) + (dep?.length ?? 0);
 }
 //# sourceMappingURL=relations.js.map

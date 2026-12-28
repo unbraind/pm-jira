@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { BUILTIN_RELATIONSHIP_KINDS, commitItemMutations, RelationshipKindRegistry, WorkspaceTransactionInterruptedError } from "@unbrained/pm-cli/sdk";
 import { runImport, type JiraIssue, type JiraIssueLink } from "../index.ts";
-import { type ItemRelations, orderRelationHolders, planItemRelations, relationOptions, singleRelations } from "../relations.ts";
+import { orderCreates, planItemRelations, relationOptions, type RelationReason } from "../relations.ts";
 import { fakeIssue } from "./support/import-issue.ts";
 import { type ImportResult, rememberingJira } from "./support/remembering-jira.ts";
 
@@ -82,9 +82,12 @@ async function itemFile(root: string, id: string): Promise<string> {
   return assert.fail(`no file for ${id}`);
 }
 
+/** One left-out relation as a result names it. */
+const missing = (key: string, other: string, relation: string, reason: RelationReason) => ({ key: `DEMO-${key}`, other: `DEMO-${other}`, relation, reason });
+
 /** The counts an import result reports. */
 function counts(result: ImportResult): unknown[] {
-  return [result.imported, result.relations, result.relations_left_out.count];
+  return [result.imported, result.relations ?? 0, result.relations_left_out?.count ?? 0];
 }
 
 test("an epic, its story and its tasks arrive as a hierarchy with every link, and the old item stays as it was", async (t) => {
@@ -95,12 +98,12 @@ test("an epic, its story and its tasks arrive as a hierarchy with every link, an
 
   const result = await jira.importing();
   assert.deepEqual(counts(result), [7, 9, 3]);
-  assert.deepEqual(result.relations_left_out.relations, [
-    { key: "DEMO-4", other: "DEMO-2", reason: "other link type" },
-    { key: "DEMO-4", other: "DEMO-99", reason: "not in the tracker" },
-    { key: "DEMO-9", reason: "refused by pm" },
+  assert.deepEqual(result.relations_left_out!.relations, [
+    missing("4", "2", "Duplicates", "other link type"),
+    missing("4", "99", "Blocks", "not in the tracker"),
+    missing("9", "8", "parent", "refused by pm"),
   ]);
-  assert.ok(jira.said.some((line) => /Left out 1 relation of DEMO-9: .*cycle/.test(line)), jira.said.join("\n"));
+  assert.ok(jira.said.some((line) => /Left out the relation "parent" of DEMO-9 to DEMO-8: .*cycle/.test(line)), jira.said.join("\n"));
   assert.deepEqual(await graph(jira, ["DEMO-1", "DEMO-2", "DEMO-3", "DEMO-4", "DEMO-5", "DEMO-8", "DEMO-9"]), [
     ...HIERARCHY,
     // The circle: pm wrote one parent and refused the other; the link beside the refused one is there.
@@ -116,16 +119,16 @@ test("an epic, its story and its tasks arrive as a hierarchy with every link, an
 test("the map turns the parent and the links off like any other field", async (t) => {
   const links = await rememberingJira(t, project().slice(0, 5));
   const withoutLinks = await links.importing({ map: "issuelinks=skip" });
-  assert.deepEqual([counts(withoutLinks), withoutLinks.relations_left_out.relations], [[5, 3, 0], []]);
+  assert.deepEqual([counts(withoutLinks), withoutLinks.relations_left_out!.relations], [[5, 3, 0], []]);
   assert.deepEqual((await graph(links, ["DEMO-2", "DEMO-3", "DEMO-4", "DEMO-5"])).map(({ parent, deps }) => [parent, deps.length]), [["DEMO-1", 0], ["DEMO-2", 0], [undefined, 0], ["DEMO-2", 0]]);
 
   const withoutParent = await rememberingJira(t, project().slice(0, 5));
   const parents = await withoutParent.importing({ map: "parent=skip" });
-  assert.deepEqual([counts(parents), parents.relations_left_out.relations], [[5, 2, 4], [
-    { key: "DEMO-2", other: "DEMO-20", reason: "not in the tracker" },
-    { key: "DEMO-4", other: "DEMO-20", reason: "not in the tracker" },
-    { key: "DEMO-4", other: "DEMO-2", reason: "other link type" },
-    { key: "DEMO-4", other: "DEMO-99", reason: "not in the tracker" },
+  assert.deepEqual([counts(parents), parents.relations_left_out!.relations], [[5, 2, 4], [
+    missing("2", "20", "Blocks", "not in the tracker"),
+    missing("4", "20", "Blocks", "not in the tracker"),
+    missing("4", "2", "Duplicates", "other link type"),
+    missing("4", "99", "Blocks", "not in the tracker"),
   ]]);
   assert.deepEqual(await graph(withoutParent, ["DEMO-2", "DEMO-3", "DEMO-4", "DEMO-5"]), [
     { parent: undefined, deps: ["blocked_by DEMO-4"] },
@@ -151,9 +154,9 @@ test("an atomic import writes its relations in the same transaction, in an order
   await jira.pm.create({ title: "Old issue", description: `Jira DEMO-20: ${jira.host}/browse/DEMO-20` });
   jira.issues.push(...project().slice(0, 5));
   const result = await jira.importing({ atomic: true });
-  assert.deepEqual([counts(result), result.relations_left_out.relations], [[5, 7, 2], [
-    { key: "DEMO-4", other: "DEMO-2", reason: "other link type" },
-    { key: "DEMO-4", other: "DEMO-99", reason: "not in the tracker" },
+  assert.deepEqual([counts(result), result.relations_left_out!.relations], [[5, 7, 2], [
+    missing("4", "2", "Duplicates", "other link type"),
+    missing("4", "99", "Blocks", "not in the tracker"),
   ]]);
   assert.ok(result.transactionId);
   assert.deepEqual(await graph(jira, ["DEMO-1", "DEMO-2", "DEMO-3", "DEMO-4", "DEMO-5"]), HIERARCHY);
@@ -161,22 +164,27 @@ test("an atomic import writes its relations in the same transaction, in an order
   for (const { id, title } of await jira.items()) assert.equal((await readFile(join(jira.root, "history", `${id}.jsonl`), "utf8")).trim().split("\n").length, 1, title);
   // The same import again is a no-op that keeps the receipt.
   const again = await jira.importing({ atomic: true });
-  assert.deepEqual([again.imported, again.relations, again.relations_left_out.count, again.transactionId === result.transactionId], [0, 0, 0, true]);
+  assert.deepEqual([counts(again), again.transactionId === result.transactionId], [[0, 0, 0], true]);
 });
+
+/** Start an atomic import that stops after its first create. */
+async function interrupted(jira: Jira): Promise<void> {
+  await assert.rejects(() => runImport({ project: "DEMO", host: jira.host }, jira.root, { atomic: true, issues: jira.issues, commitItemMutations: (batch) => commitItemMutations({ ...batch, onTransition(event) {
+    if (event.transition === "step_recorded") throw new WorkspaceTransactionInterruptedError("Boundary");
+  } }) }), /interrupted; applied creates may remain/);
+}
 
 test("an interrupted atomic import resumes with its relations, and leaves a circle out", async (t) => {
   const jira = await rememberingJira(t, [
     related("DEMO-2", "DEMO-1", blockedBy("DEMO-4")), related("DEMO-3", "DEMO-2"), related("DEMO-4", undefined, blocks("DEMO-2")),
     related("DEMO-8", "DEMO-9"), related("DEMO-9", "DEMO-8"),
   ]);
-  await assert.rejects(() => runImport({ project: "DEMO", host: jira.host }, jira.root, { atomic: true, issues: jira.issues, commitItemMutations: (batch) => commitItemMutations({ ...batch, onTransition(event) {
-    if (event.transition === "step_recorded") throw new WorkspaceTransactionInterruptedError("Boundary");
-  } }) }), /interrupted; applied creates may remain/);
+  await interrupted(jira);
   const resumed = await runImport({ project: "DEMO", host: jira.host }, jira.root, { atomic: true, issues: jira.issues });
   assert.ok("imported" in resumed);
-  assert.deepEqual([counts(resumed), resumed.relations_left_out.relations], [[4, 3, 2], [
-    { key: "DEMO-2", other: "DEMO-1", reason: "not in the tracker" },
-    { key: "DEMO-8", other: "DEMO-9", reason: "circle" },
+  assert.deepEqual([counts(resumed), resumed.relations_left_out!.relations], [[4, 3, 2], [
+    missing("2", "1", "parent", "not in the tracker"),
+    missing("8", "9", "parent", "circle"),
   ]]);
   assert.deepEqual(await graph(jira, ["DEMO-2", "DEMO-3", "DEMO-4", "DEMO-8", "DEMO-9"]), [
     { parent: undefined, deps: ["blocked_by DEMO-4"] },
@@ -191,53 +199,68 @@ test("the planner reads its kinds from the registry and leaves out what pm has n
   const without = (...kinds: string[]) => new RelationshipKindRegistry(BUILTIN_RELATIONSHIP_KINDS.filter((kind) => !kinds.includes(kind.kind)));
   const none = () => undefined;
   const child = { issue: related("DEMO-2", "DEMO-1"), id: "n-2" };
-  assert.deepEqual(planItemRelations([child], none, BASE, without("parent")), { edges: [], leftOut: [{ key: "DEMO-2", other: "DEMO-1", reason: "no pm kind" }] });
+  assert.deepEqual(planItemRelations([child], none, BASE, without("parent")), { edges: [], leftOut: [missing("2", "1", "parent", "no pm kind")] });
   const [blocked, blocker] = [related("DEMO-2", undefined, blockedBy("DEMO-1")), related("DEMO-3", undefined, blocks("DEMO-1"))];
-  assert.deepEqual(planItemRelations([{ issue: blocked, id: "n-2" }], none, BASE, without("blocked_by")).leftOut, [{ key: "DEMO-2", other: "DEMO-1", reason: "no pm kind" }]);
-  assert.deepEqual(planItemRelations([{ issue: blocker, id: "n-3" }], () => "old-1", BASE, without("blocks")).leftOut, [{ key: "DEMO-3", other: "DEMO-1", reason: "no pm kind" }]);
-  assert.deepEqual(planItemRelations([{ issue: related("DEMO-2", undefined, link("Relates", "DEMO-1", false)), id: "n-2" }], none, BASE, without("related")).leftOut, [{ key: "DEMO-2", other: "DEMO-1", reason: "no pm kind" }]);
+  assert.deepEqual(planItemRelations([{ issue: blocked, id: "n-2" }], none, BASE, without("blocked_by")).leftOut, [missing("2", "1", "Blocks", "no pm kind")]);
+  assert.deepEqual(planItemRelations([{ issue: blocker, id: "n-3" }], () => "old-1", BASE, without("blocks")).leftOut, [missing("3", "1", "Blocks", "no pm kind")]);
+  assert.deepEqual(planItemRelations([{ issue: related("DEMO-2", undefined, link("Relates", "DEMO-1", false)), id: "n-2" }], none, BASE, without("related")).leftOut, [missing("2", "1", "Relates", "no pm kind")]);
   assert.deepEqual(planItemRelations([child], none, BASE, without("parent"), { parent: "skip" }), { edges: [], leftOut: [] });
 });
 
-test("the planner keeps one edge per relation, refuses a self relation and ignores a link without an issue", () => {
+test("a link that both issues list is planned once, and a link type counts by its descriptions as well", () => {
   const registry = new RelationshipKindRegistry();
-  const [a, b] = [
-    { issue: related("DEMO-1", undefined, blocks("DEMO-2"), link("Relates", "DEMO-2", true)), id: "a" },
-    { issue: related("DEMO-2", undefined, blockedBy("DEMO-1"), link("Relates", "DEMO-1", false)), id: "b" },
-  ];
-  const planned = planItemRelations([a, b], () => undefined, BASE, registry);
-  assert.deepEqual(planned.edges, [
-    { holder: "DEMO-2", kind: "blocked_by", target: "a", createdTarget: "DEMO-1" },
-    { holder: "DEMO-2", kind: "related", target: "a", createdTarget: "DEMO-1" },
-  ]);
-  assert.deepEqual(planned.leftOut, []);
+  /** The relations that a link on DEMO-2 and its mirror on DEMO-1 become. */
+  const planned = (...pair: [JiraIssueLink, JiraIssueLink]) => {
+    const { edges, leftOut } = planItemRelations(pair.map((entry, index) => ({ issue: related(`DEMO-${2 - index}`, undefined, entry), id: `n-${2 - index}` })), () => undefined, BASE, registry);
+    return [edges.map(({ holder, kind, target }) => `${holder} ${kind} ${target}`).sort(), leftOut];
+  };
+  assert.deepEqual(planned(blockedBy("DEMO-1"), blocks("DEMO-2")), [["DEMO-2 blocked_by n-1"], []]);
+  assert.deepEqual(planned(link("Relates", "DEMO-1", false), link("Relates", "DEMO-2", true)), [["DEMO-2 related n-1"], []]);
+  assert.deepEqual(planned(link("Duplicates", "DEMO-1", false), link("Duplicates", "DEMO-2", true)), [[], [missing("1", "2", "Duplicates", "other link type")]]);
+  const type = { name: "Dependency", inward: "is blocked by", outward: "Blocks" };
+  assert.deepEqual(planned({ type, inwardIssue: { key: "DEMO-1" } }, { type: { name: "See also", inward: "relates to", outward: "relates to" }, outwardIssue: { key: "DEMO-2" } }), [["DEMO-2 blocked_by n-1", "DEMO-2 related n-1"], []]);
+  // A link to itself is refused, and one without an issue says nothing.
   const self = { issue: related("DEMO-5", undefined, blockedBy("DEMO-5"), { type: { name: "Relates", inward: "", outward: "" } }), id: "c" };
-  assert.deepEqual(planItemRelations([self], () => "old-1", BASE, registry), { edges: [], leftOut: [{ key: "DEMO-5", other: "DEMO-5", reason: "refused by pm" }] });
+  assert.deepEqual(planItemRelations([self], () => undefined, BASE, registry), { edges: [], leftOut: [missing("5", "5", "Blocks", "refused by pm")] });
+  // A parent that is also a blocker is two relations.
+  assert.equal(planItemRelations([{ issue: related("DEMO-1", "DEMO-9", blockedBy("DEMO-9")), id: "a" }], () => undefined, BASE, registry).leftOut.length, 2);
 });
 
-test("the planner points at an item that was there before, orders the new items after their targets and drops a circle", () => {
-  const registry = new RelationshipKindRegistry();
-  const created = [
-    { issue: related("DEMO-1", "DEMO-2"), id: "a" },
-    { issue: related("DEMO-2", "DEMO-3"), id: "b" },
-    { issue: related("DEMO-3", "DEMO-2"), id: "c" },
-    { issue: related("DEMO-4", undefined, link("Relates", "DEMO-9", false)), id: "d" },
-    { issue: related("DEMO-5", "DEMO-1"), id: "e" },
-  ];
-  const planned = planItemRelations(created, (url) => (url === browse("DEMO-9") ? "old-9" : undefined), BASE, registry);
-  // A circle is broken at its first issue, so DEMO-1 and DEMO-5 keep their parents.
-  const ordered = orderRelationHolders(created, planned);
-  assert.deepEqual(ordered.order.map(({ issue }) => issue.key), ["DEMO-4", "DEMO-2", "DEMO-1", "DEMO-3", "DEMO-5"]);
-  assert.deepEqual(ordered.leftOut, [{ key: "DEMO-2", other: "DEMO-3", reason: "circle" }]);
-  assert.deepEqual([...relationOptions(ordered.edges)], [
-    ["DEMO-1", { parent: "b" }],
-    ["DEMO-3", { parent: "b" }],
-    ["DEMO-4", { dep: ["id=old-9,kind=related"] }],
-    ["DEMO-5", { parent: "a" }],
-  ]);
-  assert.equal(relationOptions([]).size, 0);
-  const [[, options]] = [...relationOptions(["z", "y"].map((target) => ({ holder: "DEMO-1", kind: "blocked_by", target })))] as [[string, ItemRelations]];
-  assert.deepEqual([singleRelations(options), singleRelations({ parent: "p" })], [[{ dep: ["id=y,kind=blocked_by"] }, { dep: ["id=z,kind=blocked_by"] }], [{ parent: "p" }]], "one at a time");
+/** Order issues whose items are named like their numbers, and tell the order, the relations and what was left out. */
+function ordered(...issues: JiraIssue[]): [string, string[], unknown[]] {
+  const created = issues.map((issue) => ({ issue, id: issue.key.slice(5) }));
+  const { order, edges, leftOut } = orderCreates(created, planItemRelations(created, () => undefined, BASE, new RelationshipKindRegistry()));
+  return [order.map(({ id }) => id).join(" "), edges.map(({ holder, kind, target }) => `${holder.slice(5)} ${kind} ${target}`).sort(), leftOut];
+}
+
+test("creates keep their order except behind what they wait for, and a circle loses one relation of its own", () => {
+  assert.deepEqual(ordered(related("DEMO-3"), related("DEMO-1"), related("DEMO-2")), ["3 1 2", [], []]);
+  assert.deepEqual(ordered(related("DEMO-1", "DEMO-2"), related("DEMO-2", "DEMO-3"), related("DEMO-3")), ["3 2 1", ["1 parent 2", "2 parent 3"], []]);
+  // DEMO-5 waits for a circle and is in none, so it keeps its parent.
+  assert.deepEqual(ordered(related("DEMO-5", "DEMO-1"), related("DEMO-1", "DEMO-2"), related("DEMO-2", "DEMO-1")), ["1 5 2", ["2 parent 1", "5 parent 1"], [missing("1", "2", "parent", "circle")]]);
+  // Two circles, and a blocker between them that belongs to neither.
+  assert.deepEqual(ordered(related("DEMO-1", "DEMO-2", blockedBy("DEMO-3")), related("DEMO-2", "DEMO-1"), related("DEMO-3", "DEMO-4"), related("DEMO-4", "DEMO-3")), [
+    "3 1 2 4", ["1 blocked_by 3", "2 parent 1", "4 parent 3"], [missing("1", "2", "parent", "circle"), missing("3", "4", "parent", "circle")]]);
+});
+
+test("a related link never stands in the way of a parent", () => {
+  assert.deepEqual(ordered(related("DEMO-1", "DEMO-2", link("Relates", "DEMO-2", false)), related("DEMO-2", undefined, link("Relates", "DEMO-1", true))), ["2 1", ["1 parent 2", "1 related 2"], []]);
+});
+
+test("an ordinary import that an issue stops still writes the relations of the items it made", async (t) => {
+  const jira = await rememberingJira(t, [related("DEMO-1"), related("DEMO-2", "DEMO-1"), { ...fakeIssue("DEMO-3", "Broken"), fields: { summary: "Broken" } } as JiraIssue]);
+  assert.match(String(((await jira.legacy()) as { errorMessage?: string }).errorMessage), /reading 'name'/);
+  assert.deepEqual(await graph(jira, ["DEMO-2"]), [{ parent: "DEMO-1", deps: [] }]);
+});
+
+test("an interrupted plan resumes with the relations that it recorded", async (t) => {
+  const jira = await rememberingJira(t, [related("DEMO-1"), related("DEMO-2", "DEMO-20")]);
+  await interrupted(jira);
+  // The parent that was missing arrives before the retry.
+  await jira.pm.create({ title: "Late", description: `Jira DEMO-20: ${jira.host}/browse/DEMO-20` });
+  const resumed = await jira.importing({ atomic: true });
+  assert.deepEqual([resumed.imported, resumed.relations], [1, undefined]);
+  assert.deepEqual(await graph(jira, ["DEMO-1", "DEMO-2"]), [{ parent: undefined, deps: [] }, { parent: undefined, deps: [] }]);
 });
 
 test("a result names at most twenty left-out relations and counts them all", async (t) => {
@@ -246,6 +269,6 @@ test("a result names at most twenty left-out relations and counts them all", asy
   const result = await runImport({ project: "DEMO", host: BASE }, jira.root, { issues });
   assert.ok("imported" in result);
   assert.deepEqual(counts(result), [25, 0, 25]);
-  assert.deepEqual(result.relations_left_out.relations.slice(0, 2), [{ key: "DEMO-1", other: "DEMO-99", reason: "not in the tracker" }, { key: "DEMO-10", other: "DEMO-99", reason: "not in the tracker" }]);
-  assert.equal(result.relations_left_out.relations.length, 20);
+  assert.deepEqual(result.relations_left_out!.relations.slice(0, 2), [missing("1", "99", "Blocks", "not in the tracker"), missing("10", "99", "Blocks", "not in the tracker")]);
+  assert.equal(result.relations_left_out!.relations.length, 20);
 });

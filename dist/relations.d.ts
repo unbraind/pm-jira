@@ -21,25 +21,32 @@ export interface CreatedIssue {
 }
 /** Why the import did not write a relation. */
 export type RelationReason = "not in the tracker" | "other link type" | "no pm kind" | "circle" | "refused by pm";
-/** A relation the import left out, named by the Jira key of the created item it belongs to and of the issue it points to. */
+/** A relation that the import left out, with the Jira keys of the created item and of the issue it points to. */
 export interface RelationLeftOut {
     key: string;
-    /** Absent when pm refused the relation; the log then has the message with both items. */
-    other?: string;
+    other: string;
+    /** `parent`, or the name of the link type in Jira. */
+    relation: string;
     reason: RelationReason;
 }
 /** One relation to write. */
 export interface RelationEdge {
     /** Jira key of the created item that stores the relation. */
     holder: string;
+    /** Jira key of the issue it points to. */
+    other: string;
+    /** `parent`, or the name of the link type in Jira. */
+    relation: string;
     /** The pm relationship kind, as the registry spells it. */
     kind: string;
-    /** Id of the item the relation points to. */
+    /** Id of the item it points to. */
     target: string;
-    /** Jira key of the target when this import creates it as well; it then has to exist first. */
-    createdTarget?: string;
+    /** Whether this import creates the target as well, which then has to exist first. */
+    created: boolean;
+    /** Whether the kind has no direction, so that either of the two items can store it. */
+    undirected: boolean;
 }
-/** The relations an import would write, and those it leaves out before writing anything. */
+/** The relations that an import would write, and those it leaves out before writing anything. */
 export interface RelationPlan {
     edges: RelationEdge[];
     leftOut: RelationLeftOut[];
@@ -47,13 +54,14 @@ export interface RelationPlan {
 /**
  * Plan the relations of the issues an import creates.
  *
- * The parent of an issue becomes the `parent` of its item. A "Blocks" link
+ * The parent of an issue becomes the `parent` of its item. A blocking link
  * becomes a `blocked_by` relation on the blocked item; when only the blocker
  * is new, the new item stores the inverse kind the registry names instead. A
- * "Relates" link becomes the kind the registry has for it, stored on one of
- * the two new items. Any other link type is left out. A relation counts only
- * when the item it points to is in the tracker: created by this import as well
- * or already linked to its Jira issue. Nothing is written here.
+ * "Relates" link becomes the kind the registry has for it, on one of the two
+ * items. Any other link type is left out. A relation counts only when the item
+ * it points to is in the tracker: created by this import as well or already
+ * linked to its Jira issue. Jira lists a link on both of its issues; it is
+ * planned or reported once. Nothing is written here.
  *
  * @param created - The issues this import creates, each with the id of its item.
  * @param existing - Resolves the browse URL of an issue to the id of its item when one was in the tracker before.
@@ -64,18 +72,17 @@ export interface RelationPlan {
  */
 export declare function planItemRelations(created: readonly CreatedIssue[], existing: (url: string) => string | undefined, baseUrl: string, registry: RelationshipKindRegistry, fieldMap?: FieldMap): RelationPlan;
 /**
- * Order the created issues so that each comes after the created issues its
- * relations point to. A relation that cannot be satisfied that way, as in a
- * circle, is left out; the others are returned with the order.
+ * Order the created issues so that each comes after those its relations point
+ * to. Otherwise they keep their order. A relation without a direction goes to
+ * whichever item comes second. In a circle one relation of the circle is left
+ * out, and no other.
  *
  * @param created - The issues this import creates.
  * @param plan - The planned relations of those issues.
  * @returns The created issues in that order, the relations that survive it and those left out.
  */
-export declare function orderRelationHolders<T extends CreatedIssue>(created: readonly T[], plan: RelationPlan): {
+export declare function orderCreates<T extends CreatedIssue>(created: readonly T[], plan: RelationPlan): RelationPlan & {
     order: T[];
-    edges: RelationEdge[];
-    leftOut: RelationLeftOut[];
 };
 /**
  * Turn planned relations into the options of each created item.
@@ -84,8 +91,6 @@ export declare function orderRelationHolders<T extends CreatedIssue>(created: re
  * @returns The options per Jira key of the created items; a parent becomes the `parent` field and every other kind a `dep` entry.
  */
 export declare function relationOptions(edges: readonly RelationEdge[]): Map<string, ItemRelations>;
-/** The relations of one item one at a time, for when pm refuses them together. */
-export declare function singleRelations(options: ItemRelations): ItemRelations[];
 /** How many relations a set of options holds. */
-export declare function relationCount(options: ItemRelations | undefined): number;
+export declare function relationCount({ parent, dep }: ItemRelations): number;
 //# sourceMappingURL=relations.d.ts.map

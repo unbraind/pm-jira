@@ -51,7 +51,7 @@ import { importPmSdk, type PmSdkModule } from "./sdk-importer.ts";
 import { bindJiraHostInvocation, bindJiraPersistence, type JiraPersistenceTarget, type JiraPersistence } from "./persistence.ts";
 export { bindJiraPersistence, JiraPersistence } from "./persistence.ts";
 export type { JiraPersistenceTarget } from "./persistence.ts";
-import { orderRelationHolders, planItemRelations, relationCount, relationOptions, singleRelations, type CreatedIssue, type ItemRelations, type RelationLeftOut } from "./relations.ts";
+import { orderCreates, planItemRelations, relationCount, relationOptions, type CreatedIssue, type ItemRelations, type RelationEdge, type RelationLeftOut } from "./relations.ts";
 import { compileJiraCreate } from "./create-preview.ts";
 import type { JiraCreateCompilation, JiraCreatePreviewResult } from "./create-preview.ts";
 import { readCreateContract, registerCreatePreviewCommand } from "./create-preview-command.ts";
@@ -1555,31 +1555,32 @@ interface ImportRefusals {
   failures?: ImportFailure[];
 }
 
-/** The relations an import left out: how many, and at most {@link LEFT_OUT_LIMIT} of them with their reasons. */
-export interface RelationsLeftOut {
-  count: number;
-  relations: RelationLeftOut[];
+/** What an import did with relations: how many it wrote and left out, and at most {@link LEFT_OUT_LIMIT} of those with their reasons. Absent when the issues had none. */
+export interface RelationReport {
+  relations?: number;
+  relations_left_out?: { count: number; relations: RelationLeftOut[] };
 }
 
 /** How many left-out relations a result names; the count is always complete. */
 const LEFT_OUT_LIMIT = 20;
 
-/** Report the left-out relations with a complete count and a bounded list. */
-function leftOutReport(leftOut: readonly RelationLeftOut[]): RelationsLeftOut {
-  return { count: leftOut.length, relations: leftOut.slice(0, LEFT_OUT_LIMIT) };
+/** Report the relations of an import that had any. */
+function relationReport(written: number, leftOut: readonly RelationLeftOut[]): RelationReport {
+  if (written + leftOut.length === 0) return {};
+  return { relations: written, relations_left_out: { count: leftOut.length, relations: leftOut.slice(0, LEFT_OUT_LIMIT) } };
 }
 
 /**
  * Create the issues that no local item represents yet, one by one. A refused
  * issue does not stop the others; it is logged and returned with its reason.
- * Throws with every reason when all issues were refused.
+ * Throws with every reason when all issues were refused. The created ones are
+ * added to `created` one by one, so the caller has them even then.
  */
 async function createPmItems(
-  persistence: JiraPersistence, items: Iterable<{ issue: JiraIssue; item: IssueToItem }>, existing: ReadonlySet<string>, logPrefix = "",
-): Promise<{ created: CreatedIssue[]; refusals: ImportRefusals; note: string }> {
+  persistence: JiraPersistence, items: Iterable<AtomicIssue>, existing: ReadonlySet<string>, created: CreatedIssue[], logPrefix: string,
+): Promise<{ refusals: ImportRefusals; note: string }> {
   const represented = new Set(existing);
   const failures: ImportFailure[] = [];
-  const created: CreatedIssue[] = [];
   let total = 0;
   for (const { issue, item } of items) {
     total++;
@@ -1594,36 +1595,34 @@ async function createPmItems(
     }
   }
   const failed = failures.length;
-  if (!failed) return { created, refusals: {}, note: "" };
+  if (!failed) return { refusals: {}, note: "" };
   if (failed === total) {
     throw createCommandError([`No Jira issue was imported, ${failed} failed.`, ...failures.map(({ ref, message }) => `${ref}: ${message}`)].join("\n"));
   }
-  return { created, refusals: { success: false, failed, failures }, note: `, ${failed} failed` };
+  return { refusals: { success: false, failed, failures }, note: `, ${failed} failed` };
 }
 
 /**
- * Import issues one by one and write the relations of the items that were
- * created. The relations are planned once the items exist, so that each one
- * points to its item.
+ * Import issues one by one and then write the relations of the items that were
+ * created. That happens also when an issue stopped the import, because the next
+ * import finds these items and leaves them alone.
  */
 async function importOrdinaryItems(
-  persistence: JiraPersistence, items: Iterable<{ issue: JiraIssue; item: IssueToItem }>, local: AtomicLocal, baseUrl: string,
+  persistence: JiraPersistence, items: Iterable<AtomicIssue>, local: AtomicLocal, baseUrl: string,
   registry: RelationshipKindRegistry, fieldMap: FieldMap | undefined, logPrefix: string,
 ): Promise<{ created: number; relations: number; leftOut: RelationLeftOut[]; refusals: ImportRefusals; note: string }> {
-  const made = await createPmItems(persistence, items, local.urls, logPrefix);
-  const plan = planItemRelations(made.created, (url) => local.byUrl.get(url), baseUrl, registry, fieldMap);
-  const written = await writeRelations(persistence, relationOptions(plan.edges), made.created, plan.leftOut, logPrefix);
-  return { created: made.created.length, relations: written, leftOut: plan.leftOut, refusals: made.refusals, note: made.note };
-}
-
-/** Update an item with relations. A refusal is not thrown but returned as the reason pm gave. */
-async function tryRelations(persistence: JiraPersistence, id: string, relations: ItemRelations): Promise<string | undefined> {
-  try {
-    await persistence.update(id, relations);
-    return undefined;
-  } catch (error) {
-    return (error as Error).message;
+  const created: CreatedIssue[] = [];
+  const writeAll = async () => {
+    const { edges, leftOut } = planItemRelations(created, (url) => local.byUrl.get(url), baseUrl, registry, fieldMap);
+    return { relations: await writeRelations(persistence, edges, created, leftOut, logPrefix), leftOut };
+  };
+  let made: Awaited<ReturnType<typeof createPmItems>>;
+  try { made = await createPmItems(persistence, items, local.urls, created, logPrefix); }
+  catch (error) {
+    await writeAll();
+    throw error;
   }
+  return { created: created.length, ...await writeAll(), ...made };
 }
 
 /**
@@ -1633,23 +1632,24 @@ async function tryRelations(persistence: JiraPersistence, id: string, relations:
  * Returns how many relations were written.
  */
 async function writeRelations(
-  persistence: JiraPersistence, options: ReadonlyMap<string, ItemRelations>, created: readonly CreatedIssue[], leftOut: RelationLeftOut[], logPrefix: string,
+  persistence: JiraPersistence, edges: readonly RelationEdge[], created: readonly CreatedIssue[], leftOut: RelationLeftOut[], logPrefix: string,
 ): Promise<number> {
+  /** Write some relations of one item. Returns the reason when pm refuses them. */
+  const write = async (id: string, own: readonly RelationEdge[]): Promise<string | undefined> => {
+    try {
+      for (const options of relationOptions(own).values()) await persistence.update(id, options);
+      return undefined;
+    } catch (error) { return (error as Error).message; }
+  };
   let written = 0;
-  for (const { issue, id } of byIssueKey(created)) {
-    const own = options.get(issue.key);
-    if (!own) continue;
-    if (!await tryRelations(persistence, id, own)) {
-      written += relationCount(own);
-      continue;
-    }
-    for (const single of singleRelations(own)) {
-      const refusal = await tryRelations(persistence, id, single);
-      if (!refusal) written++;
-      else {
-        console.error(`${logPrefix}Left out 1 relation of ${issue.key}: ${refusal}`);
-        leftOut.push({ key: issue.key, reason: "refused by pm" });
-      }
+  for (const { issue: { key }, id } of byIssueKey(created)) {
+    const own = edges.filter(({ holder }) => holder === key);
+    if (await write(id, own) === undefined) { written += own.length; continue; }
+    for (const edge of own) {
+      const refusal = await write(id, [edge]);
+      if (refusal === undefined) { written++; continue; }
+      console.error(`${logPrefix}Left out the relation "${edge.relation}" of ${key} to ${edge.other}: ${refusal}`);
+      leftOut.push({ key, other: edge.other, relation: edge.relation, reason: "refused by pm" });
     }
   }
   return written;
@@ -2261,8 +2261,7 @@ async function runImportWithEnv(
     synced: created,
     imported: created,
     total: filtered.length,
-    relations,
-    relations_left_out: leftOutReport(leftOut),
+    ...relationReport(relations, leftOut),
     project: projectLabel,
     ...(atomic ? { atomic: true } : {}),
     ...(atomicTransactionId ? { transactionId: atomicTransactionId } : {}),
@@ -2414,13 +2413,18 @@ function byIssueKey<T extends { issue: JiraIssue }>(issues: readonly T[]): T[] {
   return [...issues].sort((a, b) => a.issue.key < b.issue.key ? -1 : Number(a.issue.key > b.issue.key));
 }
 
-/** Versions before 2026.12.25 recorded closed issues without a close reason. The SDK
- * resumes a plan only unchanged, so such a create continues without one. */
+/**
+ * Give a rebuilt create the relations that its journal recorded: an older
+ * version recorded none, and an issue that was missing then can be in the
+ * tracker now. An older plan can also lack the reason of a closed item.
+ */
 function asRecorded(saved: unknown, mutation: BulkItemCreateMutation): BulkItemCreateMutation {
-  const options = { ...mutation.options };
-  delete options.closeReason;
-  const earlier = { ...mutation, options };
-  return isDeepStrictEqual(saved, earlier) ? earlier : mutation;
+  const { parent: _parent, dep: _dep, ...own } = mutation.options as Record<string, unknown>;
+  const { parent, dep } = Object((saved as Partial<BulkItemCreateMutation>).options) as ItemRelations;
+  const { closeReason: _reason, ...earlier } = own;
+  const relations = { ...(parent === undefined ? {} : { parent }), ...(dep === undefined ? {} : { dep }) };
+  const candidates = [own, earlier].map((options) => ({ ...mutation, options: { ...options, ...relations } }) as BulkItemCreateMutation);
+  return candidates.find((candidate) => isDeepStrictEqual(saved, candidate)) ?? mutation;
 }
 
 /**
@@ -2554,7 +2558,7 @@ function atomicRelationPlan(
 ): { relations: AtomicRelationPlan; leftOut: RelationLeftOut[] } {
   const withIds = created.map((entry) => ({ ...entry, id: idOf(entry) }));
   const plan = planItemRelations(withIds, (url) => local.byUrl.get(url), baseUrl, registry, fieldMap);
-  const ordered = orderRelationHolders(withIds, plan);
+  const ordered = orderCreates(withIds, plan);
   return { relations: { order: ordered.order, options: relationOptions(ordered.edges) }, leftOut: ordered.leftOut };
 }
 
@@ -2588,10 +2592,11 @@ async function reconcileAtomicImport(
     const { relations, leftOut } = atomicRelationPlan(pending, idOf(initialTransactionId), initialLocal, baseUrl, registry, fieldMap);
     const result = await importJiraAtomic(persistence, jql, pending, { ...opts, atomicTransactionId: initialTransactionId, relations });
     const fresh = pending.filter(({ item }) => !initialLocal.urls.has(item.jiraUrl));
+    const keys = new Set(fresh.map(({ issue }) => issue.key));
     return {
       created: Math.max(0, result.created - (pending.length - fresh.length)),
-      relations: fresh.reduce((count, { issue }) => count + relationCount(relations.options.get(issue.key)), 0),
-      leftOut,
+      relations: fresh.reduce((count, { issue }) => count + relationCount(relations.options.get(issue.key) ?? {}), 0),
+      leftOut: leftOut.filter(({ key }) => keys.has(key)),
       transactionId: initialTransactionId,
     };
   }
@@ -2673,11 +2678,12 @@ async function reconcileAtomicImport(
     }
     const fresh = pending.filter(({ id }) => !revisions.has(id) && advanced.has(acknowledged.get(id)!));
     const created = fresh.length;
-    const written = fresh.reduce((count, { entry }) => count + relationCount(relations.options.get(entry.issue.key)), 0);
+    const keys = new Set(fresh.map(({ entry }) => entry.issue.key));
+    const written = fresh.reduce((count, { mutation }) => count + relationCount(mutation.options as ItemRelations), 0);
     if (result.recovered && created > 0) {
       console.error(`Atomic import resumed transaction ${transactionId} from a prior interrupted run (recovered ${created} item${created === 1 ? "" : "s"}).`);
     }
-    return { created, relations: written, leftOut, transactionId };
+    return { created, relations: written, leftOut: leftOut.filter(({ key }) => keys.has(key)), transactionId };
   }
 }
 
@@ -3326,7 +3332,7 @@ export default defineExtension({
       const { created, relations, leftOut, refusals, note } =
         await importOrdinaryItems(persistence, items(), local, creds.baseUrl, registry, fieldMap, "[jira-sync] ");
       console.error(`[jira-sync] Done. Imported ${created} issues${note}.`);
-      return { imported: created, total: issues.length, relations, relations_left_out: leftOutReport(leftOut), ...refusals };
+      return { imported: created, total: issues.length, ...relationReport(relations, leftOut), ...refusals };
     });
 
     // -----------------------------------------------------------------------

@@ -2,15 +2,12 @@
 import https from "node:https";
 import type { TestContext } from "node:test";
 import { PmClient } from "@unbrained/pm-cli/sdk";
-import extension, { type ExportPushResult, type JiraIssue } from "../../index.ts";
-import type { RelationLeftOut } from "../../relations.ts";
+import extension, { type ExportPushResult, type JiraIssue, type RelationReport } from "../../index.ts";
 import { initFixture, isolatedFixtureEnv, jiraHarness, readRequestBody, scratchDir, startFixtureServer, trustedFixtureCertificate, useFixtureCredentials } from "./runtime.ts";
 
-/** The counts an import reports: the items it created, the relations it wrote and those it left out. */
-export interface ImportResult {
+/** What an import reports. */
+export interface ImportResult extends RelationReport {
   imported: number;
-  relations: number;
-  relations_left_out: { count: number; relations: RelationLeftOut[] };
   transactionId?: string;
 }
 
@@ -44,6 +41,8 @@ export async function rememberingJira(t: TestContext, issues: JiraIssue[]) {
   return {
     root, pm, issues, sent, said, next, host,
     importing: async (options: Record<string, unknown> = {}) => (await harness.runImporter({ importer: "jira", ...at, options: { project: "DEMO", host, ...options } })).result as ImportResult,
+    /** The deprecated importer, which maps each issue when its turn comes. */
+    legacy: () => harness.runImporter({ importer: "jira-sync", ...at, options: { project: "DEMO", host } }),
     push: async (options: Record<string, unknown> = {}) => (await harness.runExporter({ exporter: "jira", ...at, options: { project: "DEMO", host, push: true, "update-existing": true, ...options } })).result as ExportPushResult,
     items: async () => (await pm.listAllComplete({ includeBody: true })).items.sort((a, b) => a.title.localeCompare(b.title)),
   };
