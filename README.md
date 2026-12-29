@@ -374,6 +374,11 @@ When the Jira status *name* is unrecognized (custom workflows), pm-jira falls
 back to the issue's `statusCategory` bucket: `new` → `open`, `indeterminate` →
 `in_progress`, `done` → `closed`.
 
+For an import, the target of `--status-map` can be every status of the project: `canceled`, `draft` and those that
+you registered yourself (`pm schema add-status shipped --role terminal`), as in
+`--status-map "Won't Do=canceled,Released=shipped"`. What the map says counts more than the bucket. A transition can
+only aim at the four statuses of the table.
+
 ### Issue type mapping
 
 | Jira Issue Type | pm Type |

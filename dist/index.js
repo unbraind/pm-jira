@@ -85,7 +85,7 @@ export function mapJiraPriority(jiraPriority) {
 export function mapJiraStatus(jiraStatus, statusMap) {
     const name = jiraStatus.toLowerCase();
     // A caller-supplied --status-map override wins over the built-in heuristics.
-    if (statusMap && name in statusMap)
+    if (statusMap && Object.hasOwn(statusMap, name))
         return statusMap[name];
     if (name === "blocked")
         return "blocked";
@@ -285,27 +285,26 @@ export function parseFieldMap(raw) {
     }
     return Object.keys(map).length > 0 ? map : undefined;
 }
-/**
- * Parse a `--status-map` value into a lowercased Jira-status→pm-status table.
- *
- * Accepts comma-separated `JiraStatus=pm_status` pairs; targets accept canonical
- * pm statuses plus common aliases (done → closed, wip → in_progress). Throws
- * {@link createCommandError} (USAGE) on a malformed entry or unrecognized target.
- *
- * @param raw - The raw `--status-map` string.
- * @returns The parsed lookup, or `undefined`.
- */
-export function parseStatusMap(raw) {
+/** Read the pairs of a `--status-map` value, each with both names. Whether a target exists is up to the caller. */
+function* statusMapEntries(raw) {
+    for (const entry of mappingEntries(raw, "--status-map", "JiraStatus=pm_status")) {
+        if (!entry.from)
+            throw createCommandError(`Invalid --status-map entry "${entry.trimmed}" (empty Jira status).`, EXIT_CODE.USAGE);
+        if (!entry.target)
+            throw createCommandError(`Invalid --status-map target "" in "${entry.trimmed}".`, EXIT_CODE.USAGE);
+        yield entry;
+    }
+}
+/** Read the pairs with the statuses of the project, or with those that a transition can reach. */
+export function parseStatusMap(raw, statuses) {
     if (!raw)
         return undefined;
     const map = {};
-    for (const { trimmed, from, target: toRaw } of mappingEntries(raw, "--status-map", "JiraStatus=pm_status")) {
-        if (!from) {
-            throw createCommandError(`Invalid --status-map entry "${trimmed}" (empty Jira status).`, EXIT_CODE.USAGE);
-        }
-        const to = normalizePmStatusInput(toRaw);
+    for (const { from, target: toRaw } of statusMapEntries(raw)) {
+        // A common word such as "done" stands for a status of pm, which the project can have replaced.
+        const alias = normalizePmStatusInput(toRaw), to = statuses ? statuses.normalize(toRaw) ?? (alias && statuses.normalize(alias)) : alias;
         if (!to) {
-            throw createCommandError(`Invalid --status-map target "${toRaw}" (expected one of ${PM_STATUSES.join("|")} ` +
+            throw createCommandError(`Invalid --status-map target "${toRaw}" (expected one of ${(statuses?.names ?? PM_STATUSES).join("|")} ` +
                 `or aliases like todo/wip/done/on-hold).`, EXIT_CODE.USAGE);
         }
         map[from] = to;
@@ -1088,7 +1087,7 @@ export function issueToItem(issue, baseUrl, optionsOrStatusMap) {
     const mapOptions = optionsOrStatusMap && ("statusMap" in optionsOrStatusMap || "fieldMap" in optionsOrStatusMap)
         ? optionsOrStatusMap
         : { statusMap: optionsOrStatusMap };
-    const { statusMap, fieldMap } = mapOptions;
+    const { statusMap, fieldMap, statuses } = mapOptions;
     const tags = [];
     const addTag = (tag) => {
         const clean = tag?.trim();
@@ -1126,8 +1125,12 @@ export function issueToItem(issue, baseUrl, optionsOrStatusMap) {
     if (statusPin && PM_STATUSES.includes(statusPin)) {
         status = statusPin;
     }
+    else if (statusMap && Object.hasOwn(statusMap, issue.fields.status.name.toLowerCase())) {
+        // What the caller says about a status counts, also when it is "open".
+        status = mapJiraStatus(issue.fields.status.name, statusMap);
+    }
     else {
-        const byName = mapJiraStatus(issue.fields.status.name, statusMap);
+        const byName = mapJiraStatus(issue.fields.status.name);
         // If name resolution defaulted to "open" but the category says otherwise,
         // trust the category (covers custom workflow states).
         const byCategory = categoryPin && PM_STATUSES.includes(categoryPin)
@@ -1143,6 +1146,7 @@ export function issueToItem(issue, baseUrl, optionsOrStatusMap) {
     return {
         title: `[${issue.key}] ${issue.fields.summary}`,
         status,
+        ...(status !== "closed" && statuses?.isFinished(status) ? { finished: true } : {}),
         priority: mapJiraPriority(issue.fields.priority?.name),
         type,
         body: rawBody,
@@ -1167,7 +1171,7 @@ function jiraCreateOptions(item, relations) {
         ...(item.body ? { body: item.body } : {}),
         ...(item.deadline ? { deadline: item.deadline } : {}),
         ...(item.tags.length > 0 ? { tags: item.tags.join(",") } : {}),
-        ...(item.status === "closed" ? { closeReason: `Jira issue ${item.jiraKey} closed` } : {}),
+        ...(item.status === "closed" || item.finished ? { closeReason: `Jira issue ${item.jiraKey} closed` } : {}),
         ...(relations?.parent ? { parent: relations.parent } : {}),
         ...(relations?.dep?.length ? { dep: relations.dep } : {}),
     };
@@ -1544,21 +1548,37 @@ export function buildSearchRequest(baseUrl, jql, nextPageToken, maxResults) {
 export async function runImport(options, pmRoot, opts = {}) {
     return runImportWithEnv(options, pmRoot, opts, process.env);
 }
-/** Read the import scope and mappings shared by the modern and legacy adapters. */
-function readImportScope(options) {
+/** Read the statuses of the project that an import writes to. */
+async function projectStatuses(persistence) {
+    const { normalizeStatusInput, resolveRuntimeStatusRegistry } = await importPmSdk();
+    const registry = resolveRuntimeStatusRegistry((await persistence.readSettings()).schema);
     return {
+        names: [...registry.by_id.keys()],
+        normalize: (value) => normalizeStatusInput(value, registry),
+        isFinished: (status) => registry.terminal_statuses.has(status),
+    };
+}
+/** Read the import scope and mappings shared by the modern and legacy adapters. A preview reads no tracker, so it only names the targets of the map. */
+async function readImportScope(options, persistence, preview = false) {
+    const map = readStringOption(options, "status-map");
+    // Only a map can name a status of the project's own.
+    const statuses = map === undefined || preview ? undefined : await projectStatuses(persistence);
+    return {
+        unchecked: preview && map ? [...statusMapEntries(map)].map(({ target }) => target) : [],
+        statuses,
         project: readStringOptionAliased(options, "project", "project-key"),
         customJql: readStringOption(options, "jql"),
         maxResults: readNumberOption(options, "max-results") ?? 500,
-        statusMap: parseStatusMap(readStringOption(options, "status-map")),
+        statusMap: statuses && parseStatusMap(map, statuses),
         fieldMap: parseFieldMap(readStringOptionAliased(options, "map", "field-map")),
     };
 }
 /** Run the shared import with the selected command's credential environment. */
 async function runImportWithEnv(options, pmRoot, opts, env) {
     options = parseJiraOptions(options);
-    const { project, customJql, maxResults, statusMap, fieldMap } = readImportScope(options);
+    const persistence = bindJiraPersistence(pmRoot);
     const dryRun = opts.dryRun ?? readBooleanOption(options, "dry-run");
+    const { project, customJql, maxResults, statusMap, fieldMap, statuses, unchecked } = await readImportScope(options, persistence, dryRun);
     const atomic = opts.atomic ?? readBooleanOption(options, "atomic");
     const statusFilter = resolveStatusFilter(opts.statusFilter ?? readStringOption(options, "status"));
     if (!project && !customJql) {
@@ -1579,6 +1599,8 @@ async function runImportWithEnv(options, pmRoot, opts, env) {
         console.error(`[dry-run] JQL: ${jql}`);
         console.error(`[dry-run] Would ${request.method} ${request.url}`);
         console.error(`[dry-run] Up to ${maxResults} issues would be imported as pm items.`);
+        if (unchecked.length > 0)
+            console.error(`[dry-run] The import checks the targets of --status-map against the statuses of the project: ${unchecked.join(", ")}.`);
         return {
             success: true,
             dryRun: true,
@@ -1591,7 +1613,6 @@ async function runImportWithEnv(options, pmRoot, opts, env) {
             ...(statusFilter.pmStatus ? { pmStatusFilter: statusFilter.pmStatus } : {}),
         };
     }
-    const persistence = bindJiraPersistence(pmRoot);
     // Live import: resolve creds now (throws a structured createCommandError if any are
     // missing). The preflight gate normally aborts earlier with a clearer message,
     // but resolveCreds remains the authoritative guard for direct/importer entry.
@@ -1652,7 +1673,7 @@ async function runImportWithEnv(options, pmRoot, opts, env) {
     const baseUrl = creds.baseUrl; // creds is assigned in every branch above
     const mapped = issues.map((issue) => ({
         issue,
-        item: issueToItem(issue, baseUrl, { statusMap, fieldMap }),
+        item: issueToItem(issue, baseUrl, { statusMap, fieldMap, statuses }),
     }));
     if (statusFilter.mode === "pm" && statusFilter.raw && statusFilter.pmStatus) {
         if (normalizeStatusAliasKey(statusFilter.raw) !== statusFilter.pmStatus) {
@@ -1662,8 +1683,10 @@ async function runImportWithEnv(options, pmRoot, opts, env) {
     else if (statusFilter.mode === "jira" && statusFilter.raw) {
         console.error(`Using Jira status "${statusFilter.raw}" as a server-side JQL filter (no pm-status post-filter).`);
     }
+    /** The name that the project has for a status, when the map made it known. */
+    const named = (status) => statuses?.normalize(status) ?? status;
     const filtered = statusFilter.pmStatus
-        ? mapped.filter(({ item }) => item.status === statusFilter.pmStatus)
+        ? mapped.filter(({ item }) => named(item.status) === named(statusFilter.pmStatus))
         : mapped;
     if (statusFilter.pmStatus && filtered.length !== mapped.length) {
         console.error(`Filtered to ${filtered.length} issues with pm status "${statusFilter.pmStatus}"`);
@@ -2551,7 +2574,7 @@ export default defineExtension({
                 return runImportWithEnv(options, persistence, {}, env);
             }
             const creds = resolveCreds(options, env);
-            const { project, customJql, maxResults, statusMap, fieldMap } = readImportScope(options);
+            const { project, customJql, maxResults, statusMap, fieldMap, statuses } = await readImportScope(options, persistence);
             if (!project && !customJql) {
                 throw createCommandError("jira-sync importer requires either options.project or options.jql", EXIT_CODE.USAGE);
             }
@@ -2568,7 +2591,7 @@ export default defineExtension({
             // Map each issue when its turn comes, so a malformed one cannot hold back those before it.
             const items = function* () {
                 for (const issue of issues)
-                    yield { issue, item: issueToItem(issue, creds.baseUrl, { statusMap, fieldMap }) };
+                    yield { issue, item: issueToItem(issue, creds.baseUrl, { statusMap, fieldMap, statuses }) };
             };
             const { created, relations, leftOut, refusals, note } = await importOrdinaryItems(persistence, items(), local, creds.baseUrl, registry, fieldMap, "[jira-sync] ");
             console.error(`[jira-sync] Done. Imported ${created} issues${note}.`);
