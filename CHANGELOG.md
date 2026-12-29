@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- An import cannot map a Jira status to canceled or to a status of the project's own ([pm-jira-status-map-targets](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/issues/pm-jira-status-map-targets.toon))
 - Work with pm 2026.12.29 ([pm-jira-pm-2026-12-29](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/issues/pm-jira-pm-2026-12-29.toon))
 
 ## 2026.12.29 - 2026-12-29
