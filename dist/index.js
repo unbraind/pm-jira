@@ -1551,26 +1551,19 @@ async function projectStatuses(persistence) {
         isFinished: (status) => registry.terminal_statuses.has(status),
     };
 }
-/** Tell whether a map names only statuses that every project has at first, so that a preview needs no tracker for it. */
-function namesOnlyCommonStatuses(map) {
-    try {
-        return parseStatusMap(map) !== undefined;
-    }
-    catch {
-        return false;
-    }
-}
-/** Read the import scope and mappings shared by the modern and legacy adapters. A preview reads the tracker only for a status that no other place explains. */
+/** What a preview knows about statuses: it reads no tracker, so every name can be one of the project. */
+const ANY_STATUS = { names: [], normalize: (value) => value || undefined, isFinished: () => false };
+/** Read the import scope and mappings shared by the modern and legacy adapters. */
 async function readImportScope(options, persistence, preview = false) {
     const map = readStringOption(options, "status-map");
     // Only a map can name a status of the project's own.
-    const statuses = map === undefined || (preview && namesOnlyCommonStatuses(map)) ? undefined : await projectStatuses(persistence);
+    const statuses = map === undefined ? undefined : preview ? ANY_STATUS : await projectStatuses(persistence);
     return {
         statuses,
         project: readStringOptionAliased(options, "project", "project-key"),
         customJql: readStringOption(options, "jql"),
         maxResults: readNumberOption(options, "max-results") ?? 500,
-        statusMap: statuses ? parseStatusMap(map, statuses) : parseStatusMap(map),
+        statusMap: statuses && parseStatusMap(map, statuses),
         fieldMap: parseFieldMap(readStringOptionAliased(options, "map", "field-map")),
     };
 }
@@ -1600,6 +1593,8 @@ async function runImportWithEnv(options, pmRoot, opts, env) {
         console.error(`[dry-run] JQL: ${jql}`);
         console.error(`[dry-run] Would ${request.method} ${request.url}`);
         console.error(`[dry-run] Up to ${maxResults} issues would be imported as pm items.`);
+        if (statusMap)
+            console.error(`[dry-run] The import checks the targets of --status-map against the statuses of the project: ${[...new Set(Object.values(statusMap))].join(", ")}.`);
         return {
             success: true,
             dryRun: true,

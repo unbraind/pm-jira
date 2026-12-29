@@ -36,12 +36,12 @@ for (const atomic of [false, true]) {
   });
 }
 
-test("a preview with common statuses reads no tracker, and one with an own status asks the project", async (t) => {
-  const { pmRoot } = await project(t), nowhere = join(pmRoot, "missing", "\0");
-  const preview = (statusMap: string, root: string) => runImport({ project: "PROJ", statusMap, dryRun: true }, root);
-  assert.equal((await preview("QA=blocked,Done=done", nowhere) as { dryRun?: boolean }).dryRun, true);
-  assert.equal((await preview("Released=shipped", pmRoot) as { dryRun?: boolean }).dryRun, true);
-  await assert.rejects(preview("Released=delivered", pmRoot), /Invalid --status-map target "delivered"/);
+test("a preview reads no tracker, and says that the import checks the targets", async (t) => {
+  const lines = t.mock.method(console, "error", () => {}), nowhere = join(tmpdir(), "jira-status-missing", "\0");
+  const result = await runImport({ project: "PROJ", statusMap: "Released=shipped,Won't Do=canceled", dryRun: true }, nowhere) as { dryRun?: boolean };
+  assert.equal(result.dryRun, true);
+  assert.match(lines.mock.calls.map(({ arguments: [line] }) => String(line)).join("\n"), /checks the targets of --status-map against the statuses of the project: shipped, canceled\./);
+  await assert.rejects(runImport({ project: "PROJ", statusMap: "Released", dryRun: true }, nowhere), /Invalid --status-map entry/);
 });
 
 test("a project that replaced the statuses of pm gets its own ones, also through the filter", async (t) => {
