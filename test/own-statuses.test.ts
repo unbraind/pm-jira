@@ -38,9 +38,9 @@ for (const atomic of [false, true]) {
 
 test("a preview reads no tracker, and says that the import checks the targets", async (t) => {
   const lines = t.mock.method(console, "error", () => {}), nowhere = join(tmpdir(), "jira-status-missing", "\0");
-  const result = await runImport({ project: "PROJ", statusMap: "Released=shipped,Won't Do=canceled", dryRun: true }, nowhere) as { dryRun?: boolean };
+  const result = await runImport({ project: "PROJ", statusMap: "Released=delivered,Released=shipped,Won't Do=canceled", dryRun: true }, nowhere) as { dryRun?: boolean };
   assert.equal(result.dryRun, true);
-  assert.match(lines.mock.calls.map(({ arguments: [line] }) => String(line)).join("\n"), /checks the targets of --status-map against the statuses of the project: shipped, canceled\./);
+  assert.match(lines.mock.calls.map(({ arguments: [line] }) => String(line)).join("\n"), /checks the targets of --status-map against the statuses of the project: delivered, shipped, canceled\./);
   await assert.rejects(runImport({ project: "PROJ", statusMap: "Released", dryRun: true }, nowhere), /Invalid --status-map entry/);
 });
 

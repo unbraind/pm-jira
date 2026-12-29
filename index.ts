@@ -411,6 +411,14 @@ export function parseFieldMap(raw: string | undefined): FieldMap | undefined {
   return Object.keys(map).length > 0 ? map : undefined;
 }
 
+/** Read the pairs of a `--status-map` value. Whether a target exists is up to the caller. */
+function* statusMapEntries(raw: string) {
+  for (const entry of mappingEntries(raw, "--status-map", "JiraStatus=pm_status")) {
+    if (!entry.from) throw createCommandError(`Invalid --status-map entry "${entry.trimmed}" (empty Jira status).`, EXIT_CODE.USAGE);
+    yield entry;
+  }
+}
+
 /**
  * Parse a `--status-map` value into a lowercased Jira-status→pm-status table.
  *
@@ -429,13 +437,7 @@ export function parseStatusMap(raw: string | undefined, statuses: ProjectStatuse
 export function parseStatusMap(raw: string | undefined, statuses?: ProjectStatuses): Record<string, string> | undefined {
   if (!raw) return undefined;
   const map: Record<string, string> = {};
-  for (const { trimmed, from, target: toRaw } of mappingEntries(raw, "--status-map", "JiraStatus=pm_status")) {
-    if (!from) {
-      throw createCommandError(
-        `Invalid --status-map entry "${trimmed}" (empty Jira status).`,
-        EXIT_CODE.USAGE
-      );
-    }
+  for (const { from, target: toRaw } of statusMapEntries(raw)) {
     // A common word such as "done" stands for a status of pm, which the project can have replaced.
     const alias = normalizePmStatusInput(toRaw), to = statuses ? statuses.normalize(toRaw) ?? (alias && statuses.normalize(alias)) : alias;
     if (!to) {
@@ -2120,15 +2122,13 @@ async function projectStatuses(persistence: JiraPersistence): Promise<ProjectSta
   };
 }
 
-/** What a preview knows about statuses: it reads no tracker, so every name can be one of the project. */
-const ANY_STATUS: ProjectStatuses = { names: [], normalize: (value) => value || undefined, isFinished: () => false };
-
-/** Read the import scope and mappings shared by the modern and legacy adapters. */
+/** Read the import scope and mappings shared by the modern and legacy adapters. A preview reads no tracker, so it only names the targets of the map. */
 async function readImportScope(options: Record<string, unknown>, persistence: JiraPersistence, preview = false) {
   const map = readStringOption(options, "status-map");
   // Only a map can name a status of the project's own.
-  const statuses = map === undefined ? undefined : preview ? ANY_STATUS : await projectStatuses(persistence);
+  const statuses = map === undefined || preview ? undefined : await projectStatuses(persistence);
   return {
+    unchecked: preview && map ? [...statusMapEntries(map)].map(({ target }) => target) : [],
     statuses,
     project: readStringOptionAliased(options, "project", "project-key"),
     customJql: readStringOption(options, "jql"),
@@ -2148,7 +2148,7 @@ async function runImportWithEnv(
   options = parseJiraOptions(options);
   const persistence = bindJiraPersistence(pmRoot);
   const dryRun = opts.dryRun ?? readBooleanOption(options, "dry-run");
-  const { project, customJql, maxResults, statusMap, fieldMap, statuses } = await readImportScope(options, persistence, dryRun);
+  const { project, customJql, maxResults, statusMap, fieldMap, statuses, unchecked } = await readImportScope(options, persistence, dryRun);
   const atomic = opts.atomic ?? readBooleanOption(options, "atomic");
   const statusFilter = resolveStatusFilter(opts.statusFilter ?? readStringOption(options, "status"));
 
@@ -2175,7 +2175,7 @@ async function runImportWithEnv(
     console.error(`[dry-run] JQL: ${jql}`);
     console.error(`[dry-run] Would ${request.method} ${request.url}`);
     console.error(`[dry-run] Up to ${maxResults} issues would be imported as pm items.`);
-    if (statusMap) console.error(`[dry-run] The import checks the targets of --status-map against the statuses of the project: ${[...new Set(Object.values(statusMap))].join(", ")}.`);
+    if (unchecked.length > 0) console.error(`[dry-run] The import checks the targets of --status-map against the statuses of the project: ${unchecked.join(", ")}.`);
     return {
       success: true,
       dryRun: true,
