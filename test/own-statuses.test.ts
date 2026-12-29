@@ -1,6 +1,6 @@
 /** `--status-map` reaches every status of the project, those that it registered itself included. */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -35,6 +35,27 @@ for (const atomic of [false, true]) {
     });
   });
 }
+
+test("a preview with common statuses reads no tracker, and one with an own status asks the project", async (t) => {
+  const { pmRoot } = await project(t), nowhere = join(pmRoot, "missing", "\0");
+  const preview = (statusMap: string, root: string) => runImport({ project: "PROJ", statusMap, dryRun: true }, root);
+  assert.equal((await preview("QA=blocked,Done=done", nowhere) as { dryRun?: boolean }).dryRun, true);
+  assert.equal((await preview("Released=shipped", pmRoot) as { dryRun?: boolean }).dryRun, true);
+  await assert.rejects(preview("Released=delivered", pmRoot), /Invalid --status-map target "delivered"/);
+});
+
+test("a project that replaced the statuses of pm gets its own ones, also through the filter", async (t) => {
+  const { client, pmRoot } = await project(t), file = join(pmRoot, "schema", "statuses.json");
+  // Work in progress is called "building" here, and nothing is ever just closed.
+  const document = JSON.parse(readFileSync(file, "utf8")) as { statuses: Array<{ id: string; roles?: string[]; aliases?: string[] }> };
+  document.statuses.push({ id: "building", roles: ["active"], aliases: ["in_progress"] });
+  document.statuses = document.statuses.filter(({ id }) => id !== "in_progress");
+  writeFileSync(file, JSON.stringify(document));
+  const statuses = { names: ["open", "shipped"], normalize: (value: string) => ["open", "shipped"].find((name) => name === value.toLowerCase()), isFinished: (status: string) => status === "shipped" };
+  assert.throws(() => parseStatusMap("Done=closed", statuses), /expected one of open\|shipped/);
+  await runImport({ project: "PROJ", statusMap: "QA=in_progress", status: "in_progress" }, pmRoot, { issues: [issue("PROJ-6", "QA", "indeterminate"), issue("PROJ-7", "In Progress", "indeterminate"), issue("PROJ-8", "To Do", "new")] });
+  assert.deepEqual((await client.listAllComplete()).items.map(({ title, status }) => [title.slice(1, 7), status]).sort(), [["PROJ-6", "building"], ["PROJ-7", "building"]]);
+});
 
 test("a target that the project does not have is refused with the ones that it has", async (t) => {
   const { pmRoot } = await project(t);

@@ -436,7 +436,8 @@ export function parseStatusMap(raw: string | undefined, statuses?: ProjectStatus
         EXIT_CODE.USAGE
       );
     }
-    const to = statuses?.normalize(toRaw) ?? normalizePmStatusInput(toRaw);
+    // A common word such as "done" stands for a status of pm, which the project can have replaced.
+    const alias = normalizePmStatusInput(toRaw), to = statuses ? statuses.normalize(toRaw) ?? (alias && statuses.normalize(alias)) : alias;
     if (!to) {
       throw createCommandError(
         `Invalid --status-map target "${toRaw}" (expected one of ${(statuses?.names ?? PM_STATUSES).join("|")} ` +
@@ -2119,17 +2120,22 @@ async function projectStatuses(persistence: JiraPersistence): Promise<ProjectSta
   };
 }
 
-/** Read the import scope and mappings shared by the modern and legacy adapters. */
-async function readImportScope(options: Record<string, unknown>, persistence: JiraPersistence) {
+/** Tell whether a map names only statuses that every project has at first, so that a preview needs no tracker for it. */
+function namesOnlyCommonStatuses(map: string): boolean {
+  try { return parseStatusMap(map) !== undefined; } catch { return false; }
+}
+
+/** Read the import scope and mappings shared by the modern and legacy adapters. A preview reads the tracker only for a status that no other place explains. */
+async function readImportScope(options: Record<string, unknown>, persistence: JiraPersistence, preview = false) {
   const map = readStringOption(options, "status-map");
   // Only a map can name a status of the project's own.
-  const statuses = map === undefined ? undefined : await projectStatuses(persistence);
+  const statuses = map === undefined || (preview && namesOnlyCommonStatuses(map)) ? undefined : await projectStatuses(persistence);
   return {
     statuses,
     project: readStringOptionAliased(options, "project", "project-key"),
     customJql: readStringOption(options, "jql"),
     maxResults: readNumberOption(options, "max-results") ?? 500,
-    statusMap: statuses && parseStatusMap(map, statuses),
+    statusMap: statuses ? parseStatusMap(map, statuses) : parseStatusMap(map),
     fieldMap: parseFieldMap(readStringOptionAliased(options, "map", "field-map")),
   };
 }
@@ -2143,8 +2149,8 @@ async function runImportWithEnv(
 ) {
   options = parseJiraOptions(options);
   const persistence = bindJiraPersistence(pmRoot);
-  const { project, customJql, maxResults, statusMap, fieldMap, statuses } = await readImportScope(options, persistence);
   const dryRun = opts.dryRun ?? readBooleanOption(options, "dry-run");
+  const { project, customJql, maxResults, statusMap, fieldMap, statuses } = await readImportScope(options, persistence, dryRun);
   const atomic = opts.atomic ?? readBooleanOption(options, "atomic");
   const statusFilter = resolveStatusFilter(opts.statusFilter ?? readStringOption(options, "status"));
 
@@ -2268,8 +2274,10 @@ async function runImportWithEnv(
     );
   }
 
+  /** The name that the project has for a status, when the map made it known. */
+  const named = (status: string): string => statuses?.normalize(status) ?? status;
   const filtered = statusFilter.pmStatus
-    ? mapped.filter(({ item }) => item.status === statusFilter.pmStatus)
+    ? mapped.filter(({ item }) => named(item.status) === named(statusFilter.pmStatus!))
     : mapped;
 
   if (statusFilter.pmStatus && filtered.length !== mapped.length) {
