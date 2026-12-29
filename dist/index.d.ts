@@ -126,7 +126,7 @@ export declare function mapJiraPriority(jiraPriority: string | undefined): PmPri
  * @param statusMap - Optional override keyed by lowercased Jira status name.
  * @returns The resolved pm status.
  */
-export declare function mapJiraStatus(jiraStatus: string, statusMap?: Record<string, PmStatus>): PmStatus;
+export declare function mapJiraStatus<S extends string = PmStatus>(jiraStatus: string, statusMap?: Record<string, S>): PmStatus | S;
 /**
  * Map a Jira `statusCategory` key onto a pm status.
  *
@@ -201,9 +201,12 @@ export declare function parseFieldMap(raw: string | undefined): FieldMap | undef
  * {@link createCommandError} (USAGE) on a malformed entry or unrecognized target.
  *
  * @param raw - The raw `--status-map` string.
+ * @param statuses - The statuses of a project; each of them, also one of its own, is a target then.
  * @returns The parsed lookup, or `undefined`.
  */
 export declare function parseStatusMap(raw: string | undefined): Record<string, PmStatus> | undefined;
+/** Parse the map for a project, whose own statuses are targets, too. */
+export declare function parseStatusMap(raw: string | undefined, statuses: ProjectStatuses): Record<string, string> | undefined;
 /**
  * The convenience filters {@link buildJql} composes into a JQL query.
  *
@@ -508,11 +511,22 @@ export declare function jiraPreflightErrorMessage(command: string, diag: CredDia
 export declare function classifyHttpError(statusCode: number | undefined, body: unknown): string;
 /** Report fetched issues without inventing a total for Cloud cursor searches. */
 export declare function formatImportProgress(fetched: number, jiraTotal: number | undefined, maxResults: number): string;
+/** The statuses of a project, those that it registered itself included. */
+export interface ProjectStatuses {
+    names: readonly string[];
+    /** Give the status that a text names, or nothing. */
+    normalize(value: string): string | undefined;
+    /** Tell whether a status ends the work. */
+    isFinished(status: string): boolean;
+}
 /** The create arguments derived from one Jira issue. `description` carries only the
  * provenance marker, and `jiraKey`/`jiraUrl` keep the issue addressable afterwards. */
 export interface IssueToItem {
     title: string;
-    status: PmStatus;
+    /** One of pm's statuses, or the one of the project that `--status-map` names. */
+    status: string;
+    /** Set for another finished status than `closed`, which needs a reason, too. */
+    finished?: true;
     priority: PmPriority;
     type: string;
     body: string;
@@ -525,15 +539,16 @@ export interface IssueToItem {
 /** The per-import overrides {@link issueToItem} honors: a Jira status name → pm status
  * table and a `--map`. Both are optional. */
 export interface IssueMapOptions {
-    statusMap?: Record<string, PmStatus>;
+    statusMap?: Record<string, string>;
     fieldMap?: FieldMap;
+    statuses?: ProjectStatuses;
 }
 /** Convert one Jira issue into pm create arguments. The status comes from a `--map`
  * pin, else from the status name, and the status category is trusted only when the
  * name is unknown. Labels, fix versions, components, sprints and the assignee become
  * tags unless `--map` skips them. The third argument also accepts a bare status map
  * for older callers. */
-export declare function issueToItem(issue: JiraIssue, baseUrl: string, optionsOrStatusMap?: IssueMapOptions | Record<string, PmStatus>): IssueToItem;
+export declare function issueToItem(issue: JiraIssue, baseUrl: string, optionsOrStatusMap?: IssueMapOptions | Record<string, string>): IssueToItem;
 /** One Jira issue that the tracker refused, with the reason it gave. */
 export interface ImportFailure {
     /** Jira key of the refused issue. */

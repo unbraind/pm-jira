@@ -1,0 +1,26 @@
+id: pm-jira-status-map-targets
+title: An import cannot map a Jira status to canceled or to a status of the project's own
+description: "--status-map refuses every target except open, in_progress, closed and blocked. So a Jira workflow with Won't Do or Released cannot be imported as canceled or as a status that the project registered (pm schema add-status shipped --role terminal). A target of open is ignored when Jira puts the status into another bucket."
+type: Issue
+status: closed
+priority: 1
+tags: []
+created_at: "2026-12-29T15:26:37.021Z"
+updated_at: "2026-12-29T15:26:47.889Z"
+closed_at: "2026-12-29T15:26:46.494Z"
+completed_at: "2026-12-29T15:26:46.494Z"
+author: claude-orchestrator
+estimated_minutes: 60
+acceptance_criteria: Every status of the project is a target for an import; what the map says counts more than the bucket of Jira
+repro_steps: "pm schema add-status shipped --role terminal; pm jira import --project PROJ --status-map \"Released=shipped,Won't Do=canceled\""
+resolution: The import reads the statuses of the project when --status-map is given. Another finished status than closed gets the same reason. A transition still accepts the four statuses that it can reach.
+expected_result: The items are shipped and canceled
+actual_result: "Tests import five issues one by one and in one transaction, and check the refusal and an explicit open. The other tests of the package pass."
+files[3]{path,scope}:
+  index.ts,project
+  README.md,project
+  test/own-statuses.test.ts,project
+tests[1]{command,scope,provenance{author,created_at,source_kind,source_ref}}:
+  npm run build && node --test test/own-statuses.test.ts,project,claude-orchestrator,"2026-12-29T15:26:44.240Z",local_mutation,fix/own-statuses-in-status-map
+close_reason: "An import cannot map a Jira status to canceled or to a status of the project's own: repaired"
+body: ""
