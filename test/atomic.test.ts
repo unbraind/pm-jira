@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { join } from "node:path";
 
 import {
   runImport,
@@ -171,6 +172,10 @@ for (const atomic of [true, false]) {
 test("an import of Done issues interrupted before close reasons existed still completes", async () => {
   const root = freshTracker("pm-jira-upgrade-", true);
   try {
+    // pm refuses a closed item without a reason unless a project allows it.
+    const file = join(root, "settings.json"), settings = JSON.parse(fs.readFileSync(file, "utf8")) as { governance: Record<string, unknown> };
+    settings.governance = { ...settings.governance, require_close_reason: false };
+    fs.writeFileSync(file, JSON.stringify(settings));
     const issues = [fakeIssue("PROJ-1", "First", "Done"), fakeIssue("PROJ-2", "Second", "Done")];
     /** Record the plan as the earlier version did, then stop after the first create. */
     const interruptedEarlierVersion = (batch: CommitItemMutationsOptions) => commitItemMutations({
