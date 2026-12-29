@@ -411,10 +411,11 @@ export function parseFieldMap(raw: string | undefined): FieldMap | undefined {
   return Object.keys(map).length > 0 ? map : undefined;
 }
 
-/** Read the pairs of a `--status-map` value. Whether a target exists is up to the caller. */
+/** Read the pairs of a `--status-map` value, each with both names. Whether a target exists is up to the caller. */
 function* statusMapEntries(raw: string) {
   for (const entry of mappingEntries(raw, "--status-map", "JiraStatus=pm_status")) {
     if (!entry.from) throw createCommandError(`Invalid --status-map entry "${entry.trimmed}" (empty Jira status).`, EXIT_CODE.USAGE);
+    if (!entry.target) throw createCommandError(`Invalid --status-map target "" in "${entry.trimmed}".`, EXIT_CODE.USAGE);
     yield entry;
   }
 }

@@ -41,7 +41,7 @@ test("a preview reads no tracker, and says that the import checks the targets", 
   const result = await runImport({ project: "PROJ", statusMap: "Released=delivered,Released=shipped,Won't Do=canceled", dryRun: true }, nowhere) as { dryRun?: boolean };
   assert.equal(result.dryRun, true);
   assert.match(lines.mock.calls.map(({ arguments: [line] }) => String(line)).join("\n"), /checks the targets of --status-map against the statuses of the project: delivered, shipped, canceled\./);
-  await assert.rejects(runImport({ project: "PROJ", statusMap: "Released", dryRun: true }, nowhere), /Invalid --status-map entry/);
+  for (const statusMap of ["Released", "Released= ", "=shipped"]) await assert.rejects(runImport({ project: "PROJ", statusMap, dryRun: true }, nowhere), /Invalid --status-map (entry|target)/, statusMap);
 });
 
 test("a project that replaced the statuses of pm gets its own ones, also through the filter", async (t) => {
