@@ -29,7 +29,7 @@ export interface RelationLeftOut {
     relation: string;
     reason: RelationReason;
 }
-/** One relation to write. */
+/** One relation that the import writes to an item. */
 export interface RelationEdge {
     /** Jira key of the created item that stores the relation. */
     holder: string;
