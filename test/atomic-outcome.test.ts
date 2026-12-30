@@ -698,3 +698,21 @@ for (const scenario of [
   assert.deepEqual(await snapshot(root), committed);
   assert.equal((await readPmItems(root)).length, 2);
 });
+
+test("a completed create that this transaction never started is no receipt of the import", async t => {
+  const root = await tracker(t);
+  const tx = transactionFor(issues());
+  const local = await trackerClient(root).create({ title: "Written by hand", type: "Task" } as never) as unknown as { item: { id: string } };
+  // The SDK records a step whose work is already in place as completed, but not as started.
+  await commitWorkspaceTransaction({
+    pmRoot: root, transactionId: tx, author: "local",
+    steps: [{ ...pendingForeignStep(), inspect: async () => ({ state: "applied" as const, result: { op: "create", id: local.item.id } }) }],
+  });
+  const journal = await readWorkspaceTransaction(root, tx);
+  assert.equal(journal?.status, "committed");
+  assert.deepEqual([journal.startedStepIds, journal.completedStepIds], [[], ["foreign-step"]]);
+  // The local item has no Jira origin. Read as a receipt, it would stop the import with a conflict.
+  const result = await importBatch(root);
+  assert.notEqual(result.transactionId, tx);
+  assert.equal(result.imported, 2);
+});

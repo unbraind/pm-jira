@@ -502,6 +502,18 @@ describe("runtime coverage (serial mocks)", { concurrency: 1 }, () => {
     }));
   });
 
+  test("a failed fetch names a reason that is no Error", async () => {
+    const restore = installHttpsMock(() => ({ error: "connection torn" as unknown as Error }));
+    try {
+      await assert.rejects(
+        () => withEnv(JIRA_ENV, async () => { await runImport({ project: "PROJ" }, process.cwd()); }),
+        { message: /Failed to fetch issues from Jira: .*connection torn/ },
+      );
+    } finally {
+      restore();
+    }
+  });
+
   test("runExportPush default HTTP layer posts, puts, times out, and isolates non-Error throws", async () => {
     const items = [
       { id: "new-1", title: "New" },
