@@ -1,0 +1,25 @@
+id: pm-jira-hidden-coverage-gaps
+title: Test six spots that merged coverage reported as covered
+description: Node merges the coverage of child processes in an order-dependent way and hides branches that no process ran. The raw files show six of them in pm-jira.
+type: Task
+status: closed
+priority: 2
+tags: []
+created_at: "2026-12-30T10:03:02.776Z"
+updated_at: "2026-12-30T10:22:48.300Z"
+closed_at: "2026-12-30T10:22:47.341Z"
+completed_at: "2026-12-30T10:22:47.341Z"
+author: claude-orchestrator
+acceptance_criteria: The raw coverage files of the gate name no code that no process ran
+resolution: One test for each of the six spots
+expected_result: No code that no process ran
+actual_result: "18 source files, 0 gaps in the raw files of a full gate run; all tests pass"
+files[6]{path,scope}:
+  test/atomic-outcome.test.ts,project
+  test/atomic.test.ts,project
+  test/coverage-runtime.test.ts,project
+  test/create-preview-model.test.ts,project
+  test/docstring-gate.test.ts,project
+  test/prepare-merge-driver.test.ts,project
+close_reason: Measured on the raw coverage files
+body: ""

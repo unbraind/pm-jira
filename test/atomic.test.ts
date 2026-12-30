@@ -336,18 +336,17 @@ test("resolveCommitItemMutations: missing export throws the USAGE upgrade guard"
 });
 
 test("resolveCommitItemMutations: an import failure throws the USAGE could-not-import guard", async () => {
-  await assert.rejects(
-    async () =>
-      resolveCommitItemMutations(async () => {
-        throw new Error("Cannot find module '@unbrained/pm-cli/sdk'");
-      }),
-    (err: unknown) => {
-      assert.ok(isPmCliExpectedError(err));
-      assert.strictEqual((err as PmCliExpectedError).exitCode, EXIT_CODE.USAGE);
-      assert.match((err as Error).message, /could not be imported/);
-      return true;
-    },
-  );
+  for (const [failure, reason] of [[new Error("Cannot find module '@unbrained/pm-cli/sdk'"), /could not be imported: Cannot find module/], ["loader stopped", /could not be imported: loader stopped\./]] as const) {
+    await assert.rejects(
+      async () => resolveCommitItemMutations(async () => { throw failure; }),
+      (err: unknown) => {
+        assert.ok(isPmCliExpectedError(err));
+        assert.strictEqual((err as PmCliExpectedError).exitCode, EXIT_CODE.USAGE);
+        assert.match((err as Error).message, reason);
+        return true;
+      },
+    );
+  }
 });
 
 test("resolveCommitItemMutations: a valid injected export is returned as-is", async () => {

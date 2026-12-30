@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Other
+
+- Test six spots that merged coverage reported as covered ([pm-jira-hidden-coverage-gaps](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/tasks/pm-jira-hidden-coverage-gaps.toon))
+
 ## 2026.12.30 - 2026-12-30
 
 ### Fixed

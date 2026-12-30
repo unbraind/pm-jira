@@ -147,3 +147,13 @@ test("an installer killed by a signal fails the install instead of reporting suc
   const result = prepare(checkout("killed", "pinned"), stubPm("killed", 0, "kill -9 $PPID"));
   assert.equal(result.status, 1, result.stderr);
 });
+
+test("the launcher installs nothing while npm packs or publishes", posixOnly, () => {
+  for (const command of ["pack", "publish"]) {
+    const directory = checkout(`artifact-${command}`, "pinned");
+    const result = spawnSync(process.execPath, [launcher], { cwd: directory, encoding: "utf8", env: { ...process.env, PATH: hostPath, npm_command: command } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, new RegExp(`npm ${command}: skipping merge-driver install`));
+    assert.deepEqual(registeredDrivers(directory), []);
+  }
+});

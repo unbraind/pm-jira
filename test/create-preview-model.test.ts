@@ -157,3 +157,15 @@ test("seed 0x4a495241: seeded operation sequences compare SDK readback with a se
   t.diagnostic(`${testDepth(500)} sequences, ${testDepth(500) * 4} native operations plus ${testDepth(500) * 4} evidence operations`);
   assert.equal(visited.size, 8, "all import/sync entrypoints and atomic selections were exercised");
 });
+
+test("an issue type named by --map type counts as mapped", () => {
+  const item = { id: "one", title: "One", type: "Task", description: "Jira DEMO-7: https://example.invalid/browse/DEMO-7" };
+  /** Plan the update of the item with one field map. */
+  const planned = (fieldMap?: Record<string, string>, richMapping = true) =>
+    buildExportPlan([item], "https://example.invalid", { projectKey: "DEMO", richMapping, ...(fieldMap ? { fieldMap } : {}) }).entries[0]!;
+  assert.equal(planned({ type: "title" }).op, "update");
+  assert.equal(planned({ type: "title" }).typeIsMapped, true);
+  assert.equal(planned({ issuetype: "title" }).typeIsMapped, true);
+  assert.equal(planned().typeIsMapped, undefined);
+  assert.equal(planned({ type: "title" }, false).typeIsMapped, undefined);
+});
