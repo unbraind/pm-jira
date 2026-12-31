@@ -649,10 +649,11 @@ Jira project/type, using revisioned create metadata:
 pm jira preview-create --contract docs/examples/create-contract.json --json
 ```
 
-Save a contract for your Jira project as `create.json` and fill in the required Team answer before running the live export.
+Save a contract for your Jira project as `create.json`, fill in the required Team answer, and use the project key of that
+contract in place of `PROJ` before running the live export.
 
 ```text
-pm jira export --project DEMO --create-contract create.json --push --json
+pm jira export --project PROJ --create-contract create.json --push --json
 ```
 
 The SDK exports `previewJiraCreate` and typed `JiraCreate*` contracts. Custom
