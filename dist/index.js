@@ -2464,7 +2464,7 @@ const VALIDATE_FLAGS = [
 const defineExtension = (module) => module;
 export default defineExtension({
     name: "pm-jira",
-    version: "2026.12.30",
+    version: "2026.12.31",
     activate(api) {
         registerJqlSelectionCommand(api);
         registerCreatePreviewCommand(api);
