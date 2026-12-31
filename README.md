@@ -77,24 +77,23 @@ export JIRA_API_TOKEN=<jira-api-token>
 ### Command: `pm jira sync`
 
 ```bash
-# Sync all open issues from a project (default JQL: statusCategory != Done)
 pm jira sync --project PROJ
 
-# Sync up to 200 issues
 pm jira sync --project PROJ --max-results 200
 
-# Use custom JQL
 pm jira sync --jql "project = PROJ AND assignee = currentUser() ORDER BY updated DESC"
 
-# Preview without writing (dry run)
 pm jira sync --project PROJ --dry-run
 
-# Only sync issues that map to the "wip" pm status
 pm jira sync --project PROJ --status wip
 
-# Combine flags
 pm jira sync --project PROJ --max-results 100 --status todo --dry-run
 ```
+
+| Example | Behavior |
+| --- | --- |
+| `--project PROJ` | Fetches open issues by default with the JQL clause `statusCategory != Done`. |
+| `--status wip` | Filters issues by their mapped pm status. |
 
 ### Command / Importer: `pm jira import`
 
@@ -102,20 +101,20 @@ pm jira sync --project PROJ --max-results 100 --status todo --dry-run
 pulls issues via JQL and creates pm items. Both share the same flags and logic.
 
 ```bash
-# Pull all open issues from a project
 pm jira import --project PROJ
 
-# Use a custom Jira host (instead of JIRA_BASE_URL) + custom JQL
 pm jira import --host https://company.atlassian.net --jql "project = PROJ AND assignee = currentUser()"
 
-# Override status mapping
 pm jira import --project PROJ --status-map "QA=blocked,Done=closed"
 
-# Atomic import (pm-cli >= 2026.7.20): one crash-recoverable transaction.
-# Ordinary failures request delete compensation; rollback is not guaranteed.
-# Interruptions can retain creates; retry the same input to resume.
 pm jira import --project PROJ --atomic
 ```
+
+| Example | Behavior |
+| --- | --- |
+| `--project PROJ` | Pulls all open issues from the project. |
+| `--host` | Overrides `JIRA_BASE_URL`. |
+| `--atomic` | Requires pm-cli 2026.7.20 or newer and imports in one crash-recoverable transaction. Ordinary failures request delete compensation, and rollback is never guaranteed. An interruption can retain creates, so retry with the same input to resume. |
 
 ### Pull flags (`pm jira sync` / `pm jira import`)
 
@@ -150,15 +149,14 @@ components and `sprint:<name>` from Jira's common Sprint custom field
 `ignore` to suppress them. Examples:
 
 ```bash
-# Pin every imported item's type, and skip the assignee tag
 pm jira import --project PROJ --map "issuetype=Task,assignee=skip"
 
-# Keep labels but suppress sprint/component context tags
 pm jira import --project PROJ --map "components=ignore,sprint=ignore"
 
-# Force a pm status regardless of the Jira workflow state
 pm jira import --project PROJ --map "status=in_progress"
 ```
+
+The examples show how to set every item's type and skip its assignee tag, keep labels while suppressing sprint and component tags, or force a pm status regardless of the Jira workflow state.
 
 #### Progress + transparency notes (STDERR)
 
@@ -228,24 +226,26 @@ Render pm items as Jira create payloads. Prints JSON by default; with `--push`
 (and credentials + `--project`) it POSTs each payload to Jira's create-issue API.
 
 ```bash
-# Preview the Jira create payloads for all pm items (no network, no creds needed)
 pm jira export --project PROJ
 
-# Print the exact mutations that WOULD run (create vs update), no network/creds
 pm jira export --project PROJ --dry-run
 
-# Derive Jira issuetype + priority from each pm item's type/priority
 pm jira export --project PROJ --rich --dry-run
 
-# Actually create the issues in Jira (requires creds + --project)
 pm jira export --push --project PROJ
 
-# Also PUT changed fields back to issues that already carry a Jira key
 pm jira export --push --project PROJ --update-existing
 
-# Preview exactly what --update-existing would do (no network)
 pm jira export --project PROJ --update-existing --dry-run
 ```
+
+| Example | Behavior |
+| --- | --- |
+| `--project PROJ` | Previews create payloads for all pm items without network access or credentials. |
+| `--dry-run` | Shows the exact create or update mutations offline without credentials. |
+| `--rich --dry-run` | Derives the Jira issue type and priority from each pm item. |
+| `--update-existing` with `--push` | Sends changed fields in PUT requests to issues that already have a Jira key. |
+| `--update-existing --dry-run` | Previews those changes offline. |
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
@@ -284,10 +284,12 @@ a network call and without leaking any secret value** (it prints a hostname-only
 preview, never the token or email):
 
 ```bash
-pm jira validate            # human-readable readiness summary
-pm jira validate --json     # structured object: { ready, baseUrlPresent, ... }
+pm jira validate
+pm jira validate --json
 pm jira validate --host https://company.atlassian.net
 ```
+
+`pm jira validate` prints a human-readable readiness summary by default, and `--json` returns fields including `ready` and `baseUrlPresent`.
 
 ### Preflight gate
 
@@ -442,15 +444,14 @@ project = PROJ AND issuetype = Bug AND statusCategory != Done
 ## Development
 
 ```bash
-# Install dev dependencies
 npm install
 
-# Build TypeScript
 npm run build
 
-# Watch mode
 npm run dev
 ```
+
+`npm install` installs development dependencies, `npm run build` compiles TypeScript, and `npm run dev` starts watch mode.
 
 ### Multi-agent merge safety
 
@@ -462,8 +463,10 @@ The driver **definitions** live in per-clone Git config, so each clone must wire
 once. `npm install` / `npm ci` does this automatically via the `prepare` script, `scripts/prepare-merge-driver.ts`: the launcher template pm-ops ships, copied unchanged, which a test compares byte for byte with the pinned template. It runs pm-ops's installer, which calls `pm merge install` when the `pm` CLI is on `PATH` and skips with a notice when it is not. A production install of a clone (`npm ci --omit=dev`) has no `pm-ops`, so the launcher skips with one notice, while a stale or broken `pm-ops` fails the install. Registry installs of this package never run `prepare`. Being Node-based, it behaves identically on POSIX shells and Windows `cmd.exe`; to (re)run it manually:
 
 ```bash
-npm run merge:install    # or: pm merge install
+npm run merge:install
 ```
+
+You can also run `pm merge install` directly.
 
 After merging a branch that touched `.agents/pm/`, reconcile any residual history-hash drift with
 **`pm merge reconcile`** (pm-cli ≥ 2026.7.22): preview with `pm merge reconcile --dry-run`, apply with
@@ -641,9 +644,10 @@ Jira project/type, using revisioned create metadata:
 
 ```bash
 pm jira preview-create --contract docs/examples/create-contract.json --json
-# Add the required Team answer, then protect the complete create batch:
 pm jira export --project DEMO --create-contract create.json --push --json
 ```
+
+Add the required Team answer after the preview so the export can protect the full create batch.
 
 The SDK exports `previewJiraCreate` and typed `JiraCreate*` contracts. Custom
 required fields and exact allowed values are checked before any guarded POST.
