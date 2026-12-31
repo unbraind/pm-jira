@@ -66,7 +66,7 @@ You need a Jira API token to authenticate. To create one:
 
 Set them in your shell or `.env`:
 
-```bash
+```text
 export JIRA_BASE_URL=https://company.atlassian.net
 export JIRA_EMAIL=you@company.com
 export JIRA_API_TOKEN=<jira-api-token>
@@ -76,7 +76,7 @@ export JIRA_API_TOKEN=<jira-api-token>
 
 ### Command: `pm jira sync`
 
-```bash
+```text
 pm jira sync --project PROJ
 
 pm jira sync --project PROJ --max-results 200
@@ -92,7 +92,7 @@ pm jira sync --project PROJ --max-results 100 --status todo --dry-run
 
 | Example | Behavior |
 | --- | --- |
-| `--project PROJ` | Fetches open issues by default with the JQL clause `statusCategory != Done`. |
+| `--project PROJ` | Fetches up to 500 issues by default with the JQL clause `statusCategory != Done`. |
 | `--status wip` | Filters issues by their mapped pm status. |
 
 ### Command / Importer: `pm jira import`
@@ -100,21 +100,24 @@ pm jira sync --project PROJ --max-results 100 --status todo --dry-run
 `pm jira import` is the native importer pipeline equivalent of `pm jira sync` — it
 pulls issues via JQL and creates pm items. Both share the same flags and logic.
 
-```bash
+```text
 pm jira import --project PROJ
 
 pm jira import --host https://company.atlassian.net --jql "project = PROJ AND assignee = currentUser()"
 
 pm jira import --project PROJ --status-map "QA=blocked,Done=closed"
+```
 
+Atomic import requires pm-cli 2026.7.20 or newer. It imports in one crash-recoverable transaction. Ordinary failures request delete compensation, and rollback is never guaranteed. An interruption can retain creates, so retry with the same input to resume.
+
+```text
 pm jira import --project PROJ --atomic
 ```
 
 | Example | Behavior |
 | --- | --- |
-| `--project PROJ` | Pulls all open issues from the project. |
+| `--project PROJ` | Pulls up to 500 issues outside the Done status category by default. |
 | `--host` | Overrides `JIRA_BASE_URL`. |
-| `--atomic` | Requires pm-cli 2026.7.20 or newer and imports in one crash-recoverable transaction. Ordinary failures request delete compensation, and rollback is never guaranteed. An interruption can retain creates, so retry with the same input to resume. |
 
 ### Pull flags (`pm jira sync` / `pm jira import`)
 
@@ -148,7 +151,7 @@ components and `sprint:<name>` from Jira's common Sprint custom field
 (`customfield_10020`) when present; set noisy context fields to `skip` or
 `ignore` to suppress them. Examples:
 
-```bash
+```text
 pm jira import --project PROJ --map "issuetype=Task,assignee=skip"
 
 pm jira import --project PROJ --map "components=ignore,sprint=ignore"
@@ -225,7 +228,7 @@ and regression evidence.
 Render pm items as Jira create payloads. Prints JSON by default; with `--push`
 (and credentials + `--project`) it POSTs each payload to Jira's create-issue API.
 
-```bash
+```text
 pm jira export --project PROJ
 
 pm jira export --project PROJ --dry-run
@@ -339,7 +342,7 @@ explicit, reviewable `pm jira export --push` to mirror items upstream.
 Use the supported `jira import` CLI flags to select a project and run a
 recoverable batch:
 
-```bash
+```text
 pm jira import --project PROJ --atomic
 pm jira import --project PROJ --atomic --dry-run --json
 ```
@@ -496,7 +499,7 @@ This package is release-ready for GitHub, npm, and Bun-compatible installs. CI r
 `pm jira plan-transition` discovers the issue's current status and the transitions
 permitted for the authenticated Jira user, including required screen fields:
 
-```sh
+```text
 pm jira plan-transition --issue DEMO-123 --to closed --json
 pm jira plan-transition --issue DEMO-123 --to closed --transition 31 \
   --fields '{"resolution":{"id":"1"}}'
@@ -551,7 +554,7 @@ local items or calls Jira.
 Compare two explicit snapshots of a synchronized selection without removing
 omitted local work:
 
-```sh
+```text
 pm jira explain-selection --before before.json --after after.json --limit 32 --json
 pm jira explain-selection --before before.json --after after.json --limit 32 --offset 32
 ```
@@ -644,10 +647,13 @@ Jira project/type, using revisioned create metadata:
 
 ```bash
 pm jira preview-create --contract docs/examples/create-contract.json --json
-pm jira export --project DEMO --create-contract create.json --push --json
 ```
 
-Add the required Team answer after the preview so the export can protect the full create batch.
+Save a contract for your Jira project as `create.json` and fill in the required Team answer before running the live export.
+
+```text
+pm jira export --project DEMO --create-contract create.json --push --json
+```
 
 The SDK exports `previewJiraCreate` and typed `JiraCreate*` contracts. Custom
 required fields and exact allowed values are checked before any guarded POST.
