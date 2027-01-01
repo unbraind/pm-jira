@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- pm jira-sync import takes its options only with an equals sign, and a README example has the wrong path ([pm-jira-sync-import-options](https://github.com/unbraind/pm-jira/blob/main/.agents/pm/issues/pm-jira-sync-import-options.toon))
+
 ## 2027.1.1 - 2027-01-01
 
 ### Dependencies

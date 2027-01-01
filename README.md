@@ -221,7 +221,7 @@ compaction/omission, duplicate or missing IDs, or malformed payload fields cause
 a `CommandError` before writes. The error includes a strict, all-status,
 unbounded inspection command and a tracker/SDK recovery hint. A certified empty
 tracker succeeds; a missing or uninitialized tracker fails. See
-[complete-read verification](docs/complete-local-reads.md) for the refusal matrix
+[complete-read verification](https://github.com/unbraind/pm-jira/blob/main/docs/complete-local-reads.md) for the refusal matrix
 and regression evidence.
 
 
@@ -347,7 +347,7 @@ pm jira import --project PROJ --atomic
 pm jira import --project PROJ --atomic --dry-run --json
 ```
 
-The CLI uses `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN` from the
+The old `pm jira-sync import` takes the same flags. The CLI uses `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN` from the
 environment. Embedded callers pass explicit `options` to
 `PmClient.run("jira-sync import", { options })`:
 
@@ -535,7 +535,7 @@ failures return a redacted `discovery_failed` refusal.
 The typed SDK exports `JiraTransitionIntent`, `JiraTransitionPlan`,
 `discoverJiraTransitionPlan(intent, options?)`, and the offline
 `planJiraTransition(intent, issueResponse, transitionsResponse)` planner. See
-[the SDK example](docs/transition-plans.md) for an intermediate-state refusal.
+[the SDK example](https://github.com/unbraind/pm-jira/blob/main/docs/transition-plans.md) for an intermediate-state refusal.
 
 ## Without git
 
@@ -562,9 +562,9 @@ pm jira explain-selection --before before.json --after after.json --limit 32 --o
 The typed SDK exports `explainJqlSelectionChanges(before, after, options?)`,
 `JqlSelectionSnapshot`, `JqlVisibilityEvidence`, `JqlSelectionOptions`,
 `JqlSelectionResult`, and the related page, change, explanation and refusal types.
-See the [complete JSON/CLI/SDK example](docs/jql-selection-example.md) for the
+See the [complete JSON/CLI/SDK example](https://github.com/unbraind/pm-jira/blob/main/docs/jql-selection-example.md) for the
 snapshot contract and evidence requirements, and the
-[public tracker validation](docs/jql-selection-validation.md) for measured data.
+[public tracker validation](https://github.com/unbraind/pm-jira/blob/main/docs/jql-selection-validation.md) for measured data.
 
 The default output is compact TOON; `--json` uses the same typed result.
 `kind: explained` includes exact aggregate counts, a stable key-sorted page of
@@ -646,8 +646,10 @@ Preview the required bindings and missing answers for an explicitly selected
 Jira project/type, using revisioned create metadata:
 
 ```bash
-pm jira preview-create --contract docs/examples/create-contract.json --json
+pm jira preview-create --contract .agents/pm/extensions/pm-jira/docs/examples/create-contract.json --json
 ```
+
+The example lacks the required Team answer, so the command lists the allowed values and ends with exit code 2.
 
 Save a contract for your Jira project as `create.json`, fill in the required Team answer, and use the project key of that
 contract in place of `PROJ` before running the live export.

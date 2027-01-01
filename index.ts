@@ -930,7 +930,8 @@ export function resolveCreds(
 function legacyImporterEnv(options: Record<string, unknown>): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const name of ["JIRA_BASE_URL", "JIRA_API_TOKEN", "JIRA_EMAIL"]) {
-    const value = readStringOption(options, name);
+    // pm passes a declared option on in lowercase.
+    const value = readStringOptionAliased(options, name, name.toLowerCase());
     if (value !== undefined) env[name] = value;
   }
   return env;
@@ -3204,8 +3205,19 @@ const PULL_FLAGS = [
   { long: "--status-map", value_name: "map", description: 'Override status mapping, e.g. "QA=blocked,Done=closed"' },
   { long: "--map", value_name: "pairs", description: 'Override field mapping, e.g. "issuetype=Task,assignee=skip". Alias: --field-map.' },
   { long: "--field-map", value_name: "pairs", description: 'Alias for --map (override field mapping, e.g. "issuetype=Task,assignee=skip").' },
-  { long: "--dry-run", description: "Preview the JQL + request without any network call" },
-  { long: "--atomic", description: "Import all creates atomically under one workspace writer-locked, crash-recoverable transaction (pm-cli >=2026.7.20). Requests delete compensation on ordinary failure; interrupted runs retain work and resume" },
+  { long: "--dry-run", value_type: "boolean" as const, description: "Preview the JQL + request without any network call" },
+  { long: "--atomic", value_type: "boolean" as const, description: "Import all creates atomically under one workspace writer-locked, crash-recoverable transaction (pm-cli >=2026.7.20). Requests delete compensation on ordinary failure; interrupted runs retain work and resume" },
+];
+
+/**
+ * Credentials that embedded callers of `jira-sync import` pass as `JIRA_BASE_URL` and so on. pm
+ * refuses options that are not declared, accepts only lowercase names and matches any case. Help
+ * hides them, because a token on a command line stays in the shell history.
+ */
+const CREDENTIAL_FLAGS = [
+  { long: "--jira_base_url", value_name: "url", description: "Jira base URL from an embedded caller; on the command line use --host", visible: false },
+  { long: "--jira_email", value_name: "email", description: "Jira account from an embedded caller; on the command line set JIRA_EMAIL", visible: false },
+  { long: "--jira_api_token", value_name: "token", description: "Jira API token from an embedded caller; on the command line set JIRA_API_TOKEN", visible: false },
 ];
 
 const EXPORT_FLAGS = [
@@ -3337,6 +3349,7 @@ export default defineExtension({
     // -----------------------------------------------------------------------
     api.registerFlags("jira import", PULL_FLAGS);
     api.registerFlags("jira export", EXPORT_FLAGS);
+    api.registerFlags("jira-sync import", [...PULL_FLAGS, ...CREDENTIAL_FLAGS]);
 
     api.registerImporter("jira", async (ctx: ImportExportContext) => {
       return runImport(optionsOrEmpty(ctx.options), bindJiraHostInvocation(ctx));

@@ -65,11 +65,11 @@ test("every command option: absent / empty / spaces / tab / CRLF / valid, with z
   writeFileSync(snapshot, JSON.stringify({ version: 1, site: "https://example.invalid", principal: "fixture", scope: "fixture", capturedAt: "2026-10-26T00:00:00.000Z", jql: "project = DEMO", pages: [{ keys: [], isLast: true }], visibility: [] }));
   const harness = await jiraHarness(extension);
   const registrations = harness.activation.registrations.flags;
-  // Reconcile every value-bearing registration; config-only credential options
-  // are explicitly inventoried because the legacy importer has no flag surface.
+  // Reconcile every value-bearing registration. pm registers lowercase names only,
+  // so the credential options of the legacy importer differ in case.
   for (const [command, fields] of Object.entries(JIRA_OPTION_TABLE)) {
     const registered = registrations.filter(row => row.target_command === command).flatMap(row => row.flags);
-    if (command !== "jira-sync import") assert.deepEqual(registered.filter(row => row.value_name).map(row => row.long!.slice(2)).sort(), [...fields].sort(), command);
+    assert.deepEqual(registered.filter(row => row.value_name).map(row => row.long!.slice(2)).sort(), fields.map(field => field.toLowerCase()).sort(), command);
   }
   const valid: Record<string, string> = { project: "DEMO", "project-key": "DEMO", jql: "project = DEMO", host, "max-results": "2", status: "open", assignee: "currentUser()", "issue-type": "Task", label: "fixture", "updated-since": "-7d", "status-map": "Done=closed", map: "issuetype=Task", "field-map": "issuetype=Task", "create-contract": contract, issue: "DEMO-1", to: "closed", transition: "31", fields: "{}", before: snapshot, after: snapshot, limit: "2", offset: "0", contract, JIRA_BASE_URL: host, JIRA_EMAIL: "fixture@example.invalid", JIRA_API_TOKEN: "synthetic" };
   const invoke = async (command: string, options: Record<string, unknown>) => {
