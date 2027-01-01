@@ -38,9 +38,9 @@ function invalidOption() {
         context: { code: "invalid_option", recovery: { suggested_retry: "Omit unused options or provide nonblank documented values; rerun command --help." } },
     });
 }
-/** Treat kebab/camel spellings identically without rewriting config credential identifiers. */
+/** Treat kebab/camel spellings identically, and both cases of the credential identifiers. */
 function canonical(key) {
-    return key.startsWith("JIRA_") ? key : key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`);
+    return /^jira_/i.test(key) ? key.toUpperCase() : key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`);
 }
 /**
  * Validate the whole supplied bag before defaults, alias selection, I/O or credentials.

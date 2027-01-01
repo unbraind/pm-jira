@@ -1,0 +1,27 @@
+id: pm-jira-sync-import-options
+title: "pm jira-sync import takes its options only with an equals sign, and a README example has the wrong path"
+description: "pm jira-sync import --project DEMO --dry-run ends with exit code 2 and \"Too many arguments\", because the importer declares no options. The README also runs pm jira preview-create with docs/examples/create-contract.json, a path that only a checkout has."
+type: Issue
+status: closed
+priority: 2
+tags[1]: first-use
+created_at: "2027-01-01T11:15:18.699Z"
+updated_at: "2027-01-01T11:23:58.054Z"
+closed_at: "2027-01-01T11:23:56.961Z"
+completed_at: "2027-01-01T11:23:56.961Z"
+author: claude-orchestrator
+estimated_minutes: 45
+acceptance_criteria: "jira-sync import takes the options of jira import with a space and with =, lists them in --help and pm contracts, and refuses an unknown one; embedded callers can still pass JIRA_BASE_URL, JIRA_EMAIL and JIRA_API_TOKEN as options. The README command finds its example in a project that installed the package."
+resolution: jira-sync import registers the options of jira import and three hidden credential options for embedded callers; the README uses the path inside the installed package.
+expected_result: Both commands work after the installation that the README shows.
+actual_result: "Exit code 2 for both: Too many arguments, and a contract that cannot be read."
+files[5]{path,scope}:
+  index.ts,project
+  option-boundary.ts,project
+  README.md,project
+  test/installed-package.test.ts,project
+  test/option-boundary.test.ts,project
+tests[1]{command,scope,timeout_seconds,provenance{author,created_at,source_kind,source_ref}}:
+  node --test test/installed-package.test.ts,project,600,claude-orchestrator,"2027-01-01T11:15:37.056Z",local_mutation,fix/declared-options
+close_reason: "Both commands work from the packed package in an empty project; each part of the new test fails with main; the option, persistence and smoke tests pass."
+body: ""
