@@ -14,7 +14,8 @@ test("an installed package takes the options of the old importer and runs the RE
   const { JIRA_BASE_URL: _url, JIRA_EMAIL: _email, JIRA_API_TOKEN: _token, ...env } = isolatedFixtureEnv(root, "fixture");
   // The explicit root keeps a tracker that the environment names out of the test.
   const pm = (...args: string[]) => spawnSync(process.execPath, [PM_BIN, "--path", join(root, ".agents", "pm"), ...args], { ...PM_SPAWN_OPTS, cwd: root, env });
-  execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", root], { env, stdio: "pipe", shell: process.platform === "win32" });
+  // The shell that npm needs on Windows would split an argument at a space, so the folder is a setting.
+  execFileSync("npm", ["pack", "--ignore-scripts"], { env: { ...env, npm_config_pack_destination: root }, stdio: "pipe", shell: process.platform === "win32" });
   const archive = readdirSync(root).find(name => name.endsWith(".tgz"))!;
   assert.equal(pm("init", "demo", "--defaults", "--agent-guidance", "skip").status, 0);
   const installed = pm("package", "install", join(root, archive), "--project");
