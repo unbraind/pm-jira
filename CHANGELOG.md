@@ -1,5 +1,12 @@
 # Changelog
 
+## 2027.1.1 - 2027-01-01
+
+### Dependencies
+
+- Bump jscpd ([#331](https://github.com/unbraind/pm-jira/pull/331))
+- Bump minimatch from 11.0.12 to 11.0.31 ([#330](https://github.com/unbraind/pm-jira/pull/330))
+
 ## 2026.12.31 - 2026-12-31
 
 ### Other
